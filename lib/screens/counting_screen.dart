@@ -1,7 +1,6 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:io';
-import 'dart:convert';
 import '../database/database.dart';
 import '../services/counting_service.dart';
 import 'package:drift/drift.dart' hide Column;
@@ -20,43 +19,49 @@ class CountingScreen extends StatefulWidget {
 class _CountingScreenState extends State<CountingScreen> {
   final AppDatabase _database = AppDatabase();
 
-  // ── Service ───────────────────────────────────────────────────────────────
+  //  Service 
   final CountingService _countingService = CountingService();
   StreamSubscription<List<String>>? _connectionSub;
   StreamSubscription<CountDataEvent>? _dataSub;
 
-  // ── State that was previously driven by raw sockets ───────────────────────
-  // Control unit IPs are now discovered dynamically when units connect.
-  final List<String> _controlUnitIps = [];
+  //  CU connection state 
+  String? _cuId;          // CU ID / serial number (from SLNUM)
+  String? _cuIp;          // CU IP address
+  bool _cuConnected = false;
 
-  final Map<String, String> _controlUnitSerialNumbers = {};
-  final Map<String, List<String>> _controlUnitCandidateOrder = {};
-  final Map<String, Map<String, int>> _controlUnitCandidateVotes = {};
-  List<String> _aggregateCandidateOrder = [];
-  final Map<String, bool> _connectionStatus = {};
+  //  Round / display state 
+  // pendingRound: the last round whose data has been received & stored in DB.
+  // displayedRound: the round currently shown on screen (one behind pending).
+  // Both are loaded from / persisted to the AppState DB table.
+  int _pendingRound = 0;
+  int _displayedRound = 0;
 
-  int _currentRound = 1;
+  //  Displayed data (populated on START click) 
+  // CU result for the currently displayed round.
+  List<ControlUnitResult> _displayedRoundData = [];
+  // Cumulative candidate â†’ votes (rounds 1..displayedRound).
+  Map<String, int> _cumulativeData = {};
+  // Sorted candidate names for display (alphabetical or by insertion order).
+  List<String> _candidateNames = [];
+
+  //  In-progress round data buffer 
+  // Tracks whether we are currently receiving a new round's data (SLNUM -> data -> END).
+  int _receivingRound = 0;
+
+  //  Header stats  
   String _acAsNumber = "001";
   String _pcNumber = "001";
 
-  Timer? _uiRefreshTimer;
-
-  // ── Auto-scroll state (unchanged) ────────────────────────────────────────
-  int _candidateTableScrollIndex = 0;
-  Timer? _candidateTableScrollTimer;
+  //  Auto-scroll state 
+  int _candidateScrollIndex = 0;
+  Timer? _candidateScrollTimer;
   DateTime? _lastDataReceivedTime;
-  bool _isCandidateTableAutoScrolling = false;
+  bool _isCandidateAutoScrolling = false;
 
-  final Map<String, DateTime?> _controlUnitLastDataTime = {};
-  final Map<String, int> _controlUnitScrollIndex = {};
-  final Map<String, Timer?> _controlUnitScrollTimers = {};
-  final Map<String, bool> _isControlUnitAutoScrolling = {};
-
-  static const int _controlUnitDisplayLimit = 10;
-  static const int _candidateTableDisplayLimit = 16;
+  static const int _candidateDisplayLimit = 16;
   static const int _candidatesPerColumn = 8;
 
-  // ── Theme (unchanged) ─────────────────────────────────────────────────────
+  //  Theme (unchanged from original) 
   static const Color _primary = Color(0xFF1A1A42);
   static const Color _primaryLight = Color(0xFF3D3D7A);
   static const Color _primaryDark = Color(0xFF12122E);
@@ -73,261 +78,244 @@ class _CountingScreenState extends State<CountingScreen> {
   static const Color _success = Color(0xFF10B981);
   static const Color _error = Color(0xFFEF4444);
   static const Color _headerLight = Color(0xFFEEF2FF);
+  static const Color _warning = Color(0xFFD97706);
 
-  // ─────────────────────────────────────────────────────────────────────────
+  // 
   // Lifecycle
-  // ─────────────────────────────────────────────────────────────────────────
+  // 
 
   @override
   void initState() {
     super.initState();
+    _loadPersistedState();
     _startService();
-    _startUiRefreshTimer();
     _startAutoScrollMonitoring();
   }
 
+  /// Load persisted round / display state from DB on startup.
+  Future<void> _loadPersistedState() async {
+    try {
+      final state = await _database.getOrCreateAppState();
+      final highestStored = await _database.getHighestStoredRound();
+
+      // Sanity-check: persisted pendingRound should not exceed highest stored.
+      final pending = state.pendingRound.clamp(0, highestStored);
+      final displayed = state.displayedRound.clamp(0, pending);
+
+      if (!mounted) return;
+
+      // Pre-compute receiving round: start one above pending (will be set
+      // correctly when a new SLNUM comes in).
+      _receivingRound = pending + 1;
+
+      setState(() {
+        _pendingRound = pending;
+        _displayedRound = displayed;
+      });
+
+      // If we have a displayed round (e.g. app restarted mid-session), reload it.
+      if (displayed > 0) {
+        await _refreshDisplayedData();
+      }
+    } catch (e) {
+      debugPrint('âŒ State load error: $e');
+    }
+  }
+
   Future<void> _startService() async {
-    // Subscribe BEFORE starting so the first connection is never missed
     _connectionSub =
         _countingService.connectionStream.listen(_onConnectionChanged);
     _dataSub = _countingService.dataStream.listen(_onDataEvent);
-
     await _countingService.startServer();
   }
 
-  // ── Called when a unit connects or disconnects ────────────────────────────
+  //  Called when a CU connects or disconnects 
   void _onConnectionChanged(List<String> connectedIps) {
     if (!mounted) return;
     setState(() {
-      // Add new IPs
-      for (final ip in connectedIps) {
-        if (!_controlUnitIps.contains(ip)) {
-          _controlUnitIps.add(ip);
-          _connectionStatus[ip] = true;
-          _controlUnitCandidateOrder[ip] = [];
-          _controlUnitCandidateVotes[ip] = {};
-          _controlUnitLastDataTime[ip] = null;
-          _controlUnitScrollIndex[ip] = 0;
-          _isControlUnitAutoScrolling[ip] = false;
-        } else {
-          _connectionStatus[ip] = true;
-        }
-      }
-      // Mark disconnected IPs (keep slot stable, last frame frozen)
-      for (final ip in _controlUnitIps) {
-        if (!connectedIps.contains(ip)) {
-          _connectionStatus[ip] = false;
-        }
+      if (connectedIps.isNotEmpty) {
+        _cuIp = connectedIps.first;
+        _cuConnected = true;
+      } else {
+        _cuConnected = false;
+        // Keep _cuId and _cuIp for display purposes even after disconnect.
       }
     });
   }
 
-  // ── Called for every parsed data line from any control unit ──────────────
+  //  Called for every parsed data line from the CU 
   Future<void> _onDataEvent(CountDataEvent event) async {
     if (!mounted) return;
 
     _lastDataReceivedTime = DateTime.now();
-    _controlUnitLastDataTime[event.ip] = DateTime.now();
-
-    _stopCandidateTableAutoScroll();
-    _stopControlUnitAutoScroll(event.ip);
+    _stopCandidateAutoScroll();
 
     switch (event.type) {
-      // ── SLNUM ─────────────────────────────────────────────────────────
+      //  SLNUM â†’ marks the start of a new round transmission 
       case CountDataType.serialNumber:
-        if (mounted) {
-          setState(() => _controlUnitSerialNumbers[event.ip] = event.key);
-        }
-        debugPrint('✅ SLNUM [${event.ip}]: ${event.key}');
+        final cuId = event.key.trim();
+        if (cuId.isEmpty) return;
 
-      // ── Vote ──────────────────────────────────────────────────────────
-      case CountDataType.vote:
+        // Determine what round this transmission belongs to.
+        // The CU sends one full round per transmission (SLNUMâ€¦dataâ€¦END).
+        // We store this as _pendingRound + 1 (the next unreceived round).
+        final nextRound = _pendingRound + 1;
+        _receivingRound = nextRound;
+
         if (mounted) {
           setState(() {
-            final ip = event.ip;
-            _controlUnitCandidateOrder[ip] ??= [];
-            _controlUnitCandidateVotes[ip] ??= {};
-
-            _controlUnitCandidateOrder[ip]!.remove(event.key);
-            _controlUnitCandidateOrder[ip]!.insert(0, event.key);
-            _controlUnitCandidateVotes[ip]![event.key] = event.value;
-
-            _aggregateCandidateOrder.remove(event.key);
-            _aggregateCandidateOrder.insert(0, event.key);
+            _cuId = cuId;
+            _cuIp ??= event.ip;
           });
         }
+        debugPrint('âœ… SLNUM [${event.ip}]: $cuId â†’ receiving round $nextRound');
+        break;
 
-        // Persist to database
+      //  Candidate vote 
+      case CountDataType.vote:
+        final ip = event.ip;
+        final candidateName = event.key.trim();
+        final votes = event.value;
+        if (candidateName.isEmpty || _receivingRound <= 0) return;
+
+        // Determine CU identifier: prefer serial number, fall back to IP.
+        final cuIdentifier = (_cuId?.isNotEmpty == true) ? _cuId! : ip;
+
+        // Persist immediately (upsert prevents duplicates).
         try {
-          await _database.insertControlUnitResult(
-            ControlUnitResultsCompanion.insert(
-              controlUnitIp: event.ip,
-              roundNumber: _currentRound,
-              candidateName: event.key,
-              voteCount: event.value,
-              timestamp: DateTime.now(),
-            ),
+          await _database.upsertControlUnitResult(
+            controlUnitIp: cuIdentifier,
+            roundNumber: _receivingRound,
+            candidateName: candidateName,
+            voteCount: votes,
           );
-          debugPrint('💾 Saved: ${event.ip} → ${event.key}: ${event.value}');
         } catch (e) {
-          debugPrint('❌ Database error: $e');
+          debugPrint('âŒ DB upsert error: $e');
         }
+        break;
 
-      // ── END ───────────────────────────────────────────────────────────
+      //  END â†’ round transmission complete 
       case CountDataType.end:
-        debugPrint('🔌 END received from ${event.ip}');
-        // No action needed — service already cleaned up the socket
+        if (_receivingRound <= 0) return;
+
+        // Only advance pendingRound if this is truly the next expected round.
+        if (_receivingRound > _pendingRound) {
+          final newPending = _receivingRound;
+          setState(() => _pendingRound = newPending);
+          try {
+            await _database.updateAppState(pendingRound: newPending);
+          } catch (e) {
+            debugPrint('âŒ DB state update error: $e');
+          }
+          debugPrint('âœ… Round $newPending received and stored. Awaiting START.');
+        }
+        _receivingRound = _pendingRound + 1;
         break;
     }
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Timers (unchanged from original)
-  // ─────────────────────────────────────────────────────────────────────────
+  // 
+  // START button handler (one-round delay logic)
+  // 
 
-  void _startUiRefreshTimer() {
-    _uiRefreshTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
-      _refreshDataFromDatabase();
-    });
-  }
-
-  void _startAutoScrollMonitoring() {
-    Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) return;
-      final now = DateTime.now();
-
-      if (_lastDataReceivedTime != null) {
-        final elapsed = now.difference(_lastDataReceivedTime!).inSeconds;
-        elapsed > 10
-            ? _startCandidateTableAutoScroll()
-            : _stopCandidateTableAutoScroll();
-      }
-
-      for (final ip in _controlUnitIps) {
-        final last = _controlUnitLastDataTime[ip];
-        if (last != null) {
-          final elapsed = now.difference(last).inSeconds;
-          elapsed > 10
-              ? _startControlUnitAutoScroll(ip)
-              : _stopControlUnitAutoScroll(ip);
-        }
-      }
-    });
-  }
-
-  void _startCandidateTableAutoScroll() {
-    if (_candidateTableScrollTimer?.isActive ?? false) return;
-    _candidateTableScrollIndex = 0;
-    _isCandidateTableAutoScrolling = true;
-    _candidateTableScrollTimer =
-        Timer.periodic(const Duration(seconds: 5), (_) {
-      if (!mounted) return;
-      final total = _aggregateCandidateOrder.length;
-      if (total > _candidateTableDisplayLimit) {
-        setState(() {
-          int next = _candidateTableScrollIndex + _candidateTableDisplayLimit;
-          _candidateTableScrollIndex = next >= total ? 0 : next;
-        });
-      }
-    });
-  }
-
-  void _stopCandidateTableAutoScroll() {
-    _candidateTableScrollTimer?.cancel();
-    _candidateTableScrollTimer = null;
-    _isCandidateTableAutoScrolling = false;
-    if (mounted) setState(() => _candidateTableScrollIndex = 0);
-  }
-
-  void _startControlUnitAutoScroll(String ip) {
-    if (_controlUnitScrollTimers[ip]?.isActive ?? false) return;
-    _controlUnitScrollIndex[ip] = 0;
-    _isControlUnitAutoScrolling[ip] = true;
-    _controlUnitScrollTimers[ip] =
-        Timer.periodic(const Duration(seconds: 5), (_) {
-      if (!mounted) return;
-      final order = _controlUnitCandidateOrder[ip] ?? [];
-      if (order.length > _controlUnitDisplayLimit) {
-        setState(() {
-          int next =
-              (_controlUnitScrollIndex[ip] ?? 0) + _controlUnitDisplayLimit;
-          _controlUnitScrollIndex[ip] = next >= order.length ? 0 : next;
-        });
-      }
-    });
-  }
-
-  void _stopControlUnitAutoScroll(String ip) {
-    _controlUnitScrollTimers[ip]?.cancel();
-    _controlUnitScrollTimers[ip] = null;
-    _isControlUnitAutoScrolling[ip] = false;
-    if (mounted) setState(() => _controlUnitScrollIndex[ip] = 0);
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // Database refresh (unchanged)
-  // ─────────────────────────────────────────────────────────────────────────
-
-  Future<void> _refreshDataFromDatabase() async {
-    try {
-      final allResults = await (_database.select(_database.controlUnitResults)
-            ..orderBy([(t) => OrderingTerm.desc(t.timestamp)]))
-          .get();
-
-      final currentRoundResults =
-          await (_database.select(_database.controlUnitResults)
-                ..where((tbl) => tbl.roundNumber.equals(_currentRound))
-                ..orderBy([(t) => OrderingTerm.desc(t.timestamp)]))
-              .get();
-
-      final Map<String, List<String>> orderedCandidatesPerCU = {};
-      final Map<String, Set<String>> seenCandidatesPerCU = {};
-      final List<String> aggregateOrder = [];
-
-      for (final result in allResults) {
-        final ip = result.controlUnitIp;
-        seenCandidatesPerCU[ip] ??= {};
-        orderedCandidatesPerCU[ip] ??= [];
-        if (!seenCandidatesPerCU[ip]!.contains(result.candidateName)) {
-          seenCandidatesPerCU[ip]!.add(result.candidateName);
-          orderedCandidatesPerCU[ip]!.add(result.candidateName);
-        }
-        if (!aggregateOrder.contains(result.candidateName)) {
-          aggregateOrder.add(result.candidateName);
-        }
-      }
-
-      final Map<String, Map<String, int>> currentRoundVotesPerCU = {};
-      for (final result in currentRoundResults) {
-        final ip = result.controlUnitIp;
-        currentRoundVotesPerCU[ip] ??= {};
-        if (!currentRoundVotesPerCU[ip]!.containsKey(result.candidateName)) {
-          currentRoundVotesPerCU[ip]![result.candidateName] = result.voteCount;
-        }
-      }
-
+  Future<void> _handleStartClicked() async {
+    // START is meaningful only when there is a pending round ahead of what
+    // is currently displayed.
+    if (_pendingRound <= 0) {
+      // Nothing received yet.
       if (mounted) {
-        setState(() {
-          for (final ip in _controlUnitIps) {
-            _controlUnitCandidateOrder[ip] = orderedCandidatesPerCU[ip] ?? [];
-            _controlUnitCandidateVotes[ip] = {
-              for (final c in (_controlUnitCandidateOrder[ip] ?? []))
-                c: currentRoundVotesPerCU[ip]?[c] ?? 0
-            };
-          }
-          _aggregateCandidateOrder = aggregateOrder;
-        });
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: const Text('No round data received yet. Waiting for CU.',
+              style: TextStyle(fontWeight: FontWeight.w600)),
+          backgroundColor: _warning,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ));
       }
+      return;
+    }
+
+    final roundToDisplay = _pendingRound;
+
+    if (roundToDisplay <= _displayedRound) {
+      // START clicked again with no new data.
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Round $_displayedRound already displayed. Waiting for next round.',
+              style: const TextStyle(fontWeight: FontWeight.w600)),
+          backgroundColor: _warning,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ));
+      }
+      return;
+    }
+
+    // Advance displayedRound by exactly one (one-round delay pattern).
+    // If multiple rounds have accumulated (e.g. app was restarted), we
+    // still advance one at a time on each START click.
+    final newDisplayed = _displayedRound + 1;
+
+    setState(() => _displayedRound = newDisplayed);
+
+    try {
+      await _database.updateAppState(displayedRound: newDisplayed);
     } catch (e) {
-      debugPrint('❌ Refresh error: $e');
+      debugPrint('âŒ DB state update error: $e');
+    }
+
+    await _refreshDisplayedData();
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Displaying Round $newDisplayed',
+            style: const TextStyle(fontWeight: FontWeight.w600)),
+        backgroundColor: _primary,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ));
     }
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Dialogs / actions (unchanged)
-  // ─────────────────────────────────────────────────────────────────────────
+  // 
+  // Refresh displayed data from DB
+  // 
 
-  void _handleProceedToNextRound() {
+  Future<void> _refreshDisplayedData() async {
+    if (_displayedRound <= 0) {
+      if (mounted) {
+        setState(() {
+          _displayedRoundData = [];
+          _cumulativeData = {};
+          _candidateNames = [];
+        });
+      }
+      return;
+    }
+    try {
+      final roundData = await _database.getResultsForRound(_displayedRound);
+      final cumulative = await _database.getCumulativeResults(_displayedRound);
+
+      // Build sorted candidate name list from cumulative data.
+      final names = cumulative.keys.toList()..sort();
+
+      if (mounted) {
+        setState(() {
+          _displayedRoundData = roundData;
+          _cumulativeData = cumulative;
+          _candidateNames = names;
+        });
+      }
+    } catch (e) {
+      debugPrint('âŒ Refresh display error: $e');
+    }
+  }
+
+  // 
+  // Hard Reset
+  // 
+
+  void _handleHardReset() {
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -341,7 +329,7 @@ class _CountingScreenState extends State<CountingScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Proceed to Next Round',
+              const Text('Hard Reset',
                   style: TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.w800,
@@ -351,35 +339,19 @@ class _CountingScreenState extends State<CountingScreen> {
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                    color: _primarySofter,
-                    borderRadius: BorderRadius.circular(10)),
+                    color: _error.withOpacity(0.06),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: _error.withOpacity(0.25))),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    RichText(
-                      text: TextSpan(
-                        style: const TextStyle(
+                    const Text(
+                        'This will permanently erase all counting data and reset the system to its initial state.',
+                        style: TextStyle(
                             fontSize: 15,
                             color: _textSecondary,
                             height: 1.5,
-                            fontWeight: FontWeight.w500),
-                        children: [
-                          const TextSpan(text: 'You are about to proceed from '),
-                          TextSpan(
-                              text: 'Round $_currentRound',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: _primary)),
-                          const TextSpan(text: ' to '),
-                          TextSpan(
-                              text: 'Round ${_currentRound + 1}',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: _primary)),
-                          const TextSpan(text: '.'),
-                        ],
-                      ),
-                    ),
+                            fontWeight: FontWeight.w500)),
                     const SizedBox(height: 14),
                     const Text('This action will:',
                         style: TextStyle(
@@ -387,11 +359,11 @@ class _CountingScreenState extends State<CountingScreen> {
                             fontWeight: FontWeight.w600,
                             color: _textSecondary)),
                     const SizedBox(height: 8),
-                    _buildBulletPoint(
-                        'Reset all vote counts to zero for the new round'),
+                    _buildBulletPoint('Delete all stored round data'),
                     const SizedBox(height: 4),
-                    _buildBulletPoint(
-                        'Preserve all historical data from previous rounds'),
+                    _buildBulletPoint('Reset displayed and pending rounds to zero'),
+                    const SizedBox(height: 4),
+                    _buildBulletPoint('Allow fresh counting to begin from Round 1'),
                   ],
                 ),
               ),
@@ -417,29 +389,16 @@ class _CountingScreenState extends State<CountingScreen> {
                   child: ElevatedButton(
                     onPressed: () async {
                       Navigator.pop(context);
-                      final newRound = _currentRound + 1;
-                      setState(() => _currentRound = newRound);
-                      await _refreshDataFromDatabase();
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                          content: Text('Proceeded to Round $newRound',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w600)),
-                          backgroundColor: _primary,
-                          behavior: SnackBarBehavior.floating,
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10)),
-                        ));
-                      }
+                      await _performHardReset();
                     },
                     style: ElevatedButton.styleFrom(
-                        backgroundColor: _primary,
+                        backgroundColor: _error,
                         foregroundColor: _white,
                         elevation: 0,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10))),
-                    child: const Text('Proceed',
+                    child: const Text('Hard Reset',
                         style: TextStyle(
                             fontWeight: FontWeight.w700, fontSize: 15)),
                   ),
@@ -452,285 +411,95 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  void _handleRecount() {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        backgroundColor: _white,
-        child: Container(
-          width: 420,
-          padding: const EdgeInsets.all(28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Recount All Control Units',
-                  style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: _textPrimary,
-                      letterSpacing: -0.3)),
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                    color: _primarySofter,
-                    borderRadius: BorderRadius.circular(10)),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    RichText(
-                      text: TextSpan(
-                        style: const TextStyle(
-                            fontSize: 15,
-                            color: _textSecondary,
-                            height: 1.5,
-                            fontWeight: FontWeight.w500),
-                        children: [
-                          const TextSpan(text: 'You are about to reset all '),
-                          const TextSpan(
-                              text: '14 Control Units',
-                              style: TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: _primary)),
-                          const TextSpan(text: ' for '),
-                          TextSpan(
-                              text: 'Round $_currentRound',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: _primary)),
-                          const TextSpan(text: '.'),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    const Text('This action will:',
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: _textSecondary)),
-                    const SizedBox(height: 8),
-                    _buildBulletPoint(
-                        'Reset current round votes to zero for all units'),
-                    const SizedBox(height: 4),
-                    _buildBulletPoint(
-                        'Keep total accumulated votes unchanged'),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-              Row(children: [
-                Expanded(
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            side: const BorderSide(color: _border))),
-                    child: const Text('Cancel',
-                        style: TextStyle(
-                            color: _textSecondary,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 15)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () async {
-                      Navigator.pop(context);
-                      try {
-                        await _database.resetCurrentRoundVotes(_currentRound);
-                        await _refreshDataFromDatabase();
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                            content: const Text(
-                                'All Control Units have been reset',
-                                style:
-                                    TextStyle(fontWeight: FontWeight.w600)),
-                            backgroundColor: _primary,
-                            behavior: SnackBarBehavior.floating,
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10)),
-                          ));
-                        }
-                      } catch (e) {
-                        debugPrint('❌ Recount error: $e');
-                      }
-                    },
-                    style: ElevatedButton.styleFrom(
-                        backgroundColor: _primary,
-                        foregroundColor: _white,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10))),
-                    child: const Text('Recount All',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w700, fontSize: 15)),
-                  ),
-                ),
-              ]),
-            ],
-          ),
-        ),
-      ),
-    );
+  Future<void> _performHardReset() async {
+    try {
+      await _database.hardReset();
+      if (!mounted) return;
+      setState(() {
+        _pendingRound = 0;
+        _displayedRound = 0;
+        _receivingRound = 1;
+        _displayedRoundData = [];
+        _cumulativeData = {};
+        _candidateNames = [];
+        _cuId = null;
+        _cuIp = null;
+        _cuConnected = false;
+        _lastDataReceivedTime = null;
+        _candidateScrollIndex = 0;
+      });
+      // Reset the CountingService in-memory state for the new session.
+      _countingService.resetInMemoryState();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: const Text('Hard reset complete. Ready for Round 1.',
+              style: TextStyle(fontWeight: FontWeight.w600)),
+          backgroundColor: _success,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ));
+      }
+    } catch (e) {
+      debugPrint('âŒ Hard reset error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Hard reset failed: $e',
+              style: const TextStyle(fontWeight: FontWeight.w600)),
+          backgroundColor: _error,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ));
+      }
+    }
   }
 
-  void _handleControlUnitRecount(String ip) {
-    final serialNumber = _controlUnitSerialNumbers[ip] ?? ip;
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        backgroundColor: _white,
-        child: Container(
-          width: 420,
-          padding: const EdgeInsets.all(28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Recount $serialNumber',
-                  style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: _textPrimary,
-                      letterSpacing: -0.3)),
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                    color: _primarySofter,
-                    borderRadius: BorderRadius.circular(10)),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    RichText(
-                      text: TextSpan(
-                        style: const TextStyle(
-                            fontSize: 15,
-                            color: _textSecondary,
-                            height: 1.5,
-                            fontWeight: FontWeight.w500),
-                        children: [
-                          const TextSpan(text: 'You are about to reset '),
-                          TextSpan(
-                              text: serialNumber,
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: _primary)),
-                          const TextSpan(text: ' for '),
-                          TextSpan(
-                              text: 'Round $_currentRound',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: _primary)),
-                          const TextSpan(text: '.'),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    const Text('This action will:',
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: _textSecondary)),
-                    const SizedBox(height: 8),
-                    _buildBulletPoint(
-                        'Reset current round votes for this unit only'),
-                    const SizedBox(height: 4),
-                    _buildBulletPoint(
-                        'Other control units will remain unchanged'),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-              Row(children: [
-                Expanded(
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            side: const BorderSide(color: _border))),
-                    child: const Text('Cancel',
-                        style: TextStyle(
-                            color: _textSecondary,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 15)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () async {
-                      Navigator.pop(context);
-                      try {
-                        await _database.resetControlUnitVotes(
-                            ip, _currentRound);
-                        await _refreshDataFromDatabase();
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                            content: Text('$serialNumber has been reset',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w600)),
-                            backgroundColor: _primary,
-                            behavior: SnackBarBehavior.floating,
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10)),
-                          ));
-                        }
-                      } catch (e) {
-                        debugPrint('❌ Control Unit recount error: $e');
-                      }
-                    },
-                    style: ElevatedButton.styleFrom(
-                        backgroundColor: _primary,
-                        foregroundColor: _white,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10))),
-                    child: const Text('Recount',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w700, fontSize: 15)),
-                  ),
-                ),
-              ]),
-            ],
-          ),
-        ),
-      ),
-    );
+  // 
+  // Auto-scroll helpers (kept from original, adapted for single candidate list)
+  // 
+
+  void _startAutoScrollMonitoring() {
+    Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_lastDataReceivedTime != null) {
+        final elapsed =
+            DateTime.now().difference(_lastDataReceivedTime!).inSeconds;
+        elapsed > 10
+            ? _startCandidateAutoScroll()
+            : _stopCandidateAutoScroll();
+      }
+    });
   }
 
-  Widget _buildBulletPoint(String text) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          margin: const EdgeInsets.only(top: 7),
-          width: 5,
-          height: 5,
-          decoration: BoxDecoration(
-              color: _primary.withOpacity(0.5), shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(text,
-              style: const TextStyle(
-                  fontSize: 14, color: _textSecondary, height: 1.4)),
-        ),
-      ],
-    );
+  void _startCandidateAutoScroll() {
+    if (_candidateScrollTimer?.isActive ?? false) return;
+    _candidateScrollIndex = 0;
+    _isCandidateAutoScrolling = true;
+    _candidateScrollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!mounted) return;
+      final total = _candidateNames.length;
+      if (total > _candidateDisplayLimit) {
+        setState(() {
+          int next = _candidateScrollIndex + _candidateDisplayLimit;
+          _candidateScrollIndex = next >= total ? 0 : next;
+        });
+      }
+    });
   }
+
+  void _stopCandidateAutoScroll() {
+    _candidateScrollTimer?.cancel();
+    _candidateScrollTimer = null;
+    _isCandidateAutoScrolling = false;
+    if (mounted) setState(() => _candidateScrollIndex = 0);
+  }
+
+  // 
+  // Export
+  // 
 
   Future<void> _handleExportData() async {
     try {
@@ -750,14 +519,7 @@ class _CountingScreenState extends State<CountingScreen> {
       }
 
       List<List<dynamic>> csvData = [
-        [
-          'ID',
-          'Control Unit IP',
-          'Round Number',
-          'Candidate Name',
-          'Vote Count',
-          'Timestamp'
-        ],
+        ['ID', 'Control Unit', 'Round Number', 'Candidate Name', 'Vote Count', 'Timestamp'],
       ];
       for (final row in allData) {
         csvData.add([
@@ -774,13 +536,12 @@ class _CountingScreenState extends State<CountingScreen> {
       final directory = await getDownloadsDirectory() ??
           await getApplicationDocumentsDirectory();
       final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-      final filePath =
-          p.join(directory.path, 'election_data_$timestamp.csv');
+      final filePath = p.join(directory.path, 'election_data_$timestamp.csv');
       await File(filePath).writeAsString(csv);
 
       if (mounted) _showExportSuccessDialog(filePath, allData.length);
     } catch (e) {
-      debugPrint('❌ Export error: $e');
+      debugPrint('âŒ Export error: $e');
       if (mounted) {
         _showExportDialog(
           icon: Icons.error_rounded,
@@ -994,25 +755,48 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
+  // 
+  // Shared helpers
+  // 
+
+  Widget _buildBulletPoint(String text) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          margin: const EdgeInsets.only(top: 7),
+          width: 5,
+          height: 5,
+          decoration: BoxDecoration(
+              color: _primary.withOpacity(0.5), shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(text,
+              style: const TextStyle(
+                  fontSize: 14, color: _textSecondary, height: 1.4)),
+        ),
+      ],
+    );
+  }
+
+  // 
   // Dispose
-  // ─────────────────────────────────────────────────────────────────────────
+  // 
 
   @override
   void dispose() {
-    _uiRefreshTimer?.cancel();
-    _candidateTableScrollTimer?.cancel();
+    _candidateScrollTimer?.cancel();
     _connectionSub?.cancel();
     _dataSub?.cancel();
-    for (final t in _controlUnitScrollTimers.values) t?.cancel();
     _countingService.dispose();
     _database.close();
     super.dispose();
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Build (entirely unchanged)
-  // ─────────────────────────────────────────────────────────────────────────
+  // 
+  // Build
+  // 
 
   @override
   Widget build(BuildContext context) {
@@ -1025,7 +809,7 @@ class _CountingScreenState extends State<CountingScreen> {
             children: [
               _buildHeaderPanel(),
               const SizedBox(height: 12),
-              Expanded(child: _buildMainGrid()),
+              Expanded(child: _buildMainContent()),
             ],
           ),
         ),
@@ -1033,123 +817,108 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
+  // 
+  // Header panel
+  // 
+
   Widget _buildHeaderPanel() {
-    return FutureBuilder<List<RoundWiseResult>>(
-      future: _database.getRoundWiseResults(),
-      builder: (context, roundSnapshot) {
-        int currentRoundVotes = 0;
-        if (roundSnapshot.hasData) {
-          for (final r in roundSnapshot.data!) {
-            if (r.roundNumber == _currentRound) currentRoundVotes += r.totalVotes;
-          }
-        }
-        return FutureBuilder<List<TotalResult>>(
-          future: _database.getTotalResults(),
-          builder: (context, totalSnapshot) {
-            int totalVotes = 0;
-            if (totalSnapshot.hasData) {
-              for (final r in totalSnapshot.data!) totalVotes += r.totalVotes;
-            }
-            return Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [_primary, _primaryDark]),
-                borderRadius: BorderRadius.circular(14),
-                boxShadow: [
-                  BoxShadow(
-                      color: _primary.withOpacity(0.3),
-                      blurRadius: 20,
-                      offset: const Offset(0, 8))
-                ],
-              ),
-              child: Row(
-                children: [
-                  const Text('Result Display System',
-                      style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          color: _white,
-                          letterSpacing: -0.5)),
-                  const SizedBox(width: 16),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                        color: _success.withOpacity(0.2),
-                        borderRadius: BorderRadius.circular(20),
-                        border:
-                            Border.all(color: _success.withOpacity(0.5))),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                              color: _success,
-                              shape: BoxShape.circle,
-                              boxShadow: [
-                                BoxShadow(
-                                    color: _success.withOpacity(0.6),
-                                    blurRadius: 6,
-                                    spreadRadius: 2)
-                              ]),
-                        ),
-                        const SizedBox(width: 6),
-                        const Text('LIVE',
-                            style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
-                                color: _success,
-                                letterSpacing: 0.5)),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 32),
-                  Container(
-                      width: 1,
-                      height: 40,
-                      color: _white.withOpacity(0.2)),
-                  const SizedBox(width: 28),
-                  _buildLabeledValue('AC/AS No.', _acAsNumber),
-                  const SizedBox(width: 24),
-                  Container(
-                      width: 1,
-                      height: 40,
-                      color: _white.withOpacity(0.2)),
-                  const SizedBox(width: 24),
-                  _buildLabeledValue('PC No.', _pcNumber),
-                  const Spacer(),
-                  _buildStatChip('Current Round', '$_currentRound'),
-                  const SizedBox(width: 10),
-                  _buildStatChip(
-                      'Round $_currentRound Votes', '$currentRoundVotes'),
-                  const SizedBox(width: 10),
-                  _buildStatChip('Total', '$totalVotes'),
-                  const SizedBox(width: 24),
-                  Container(
-                      width: 1,
-                      height: 40,
-                      color: _white.withOpacity(0.2)),
-                  const SizedBox(width: 24),
-                  _buildActionButton('Next Round', Icons.skip_next_rounded,
-                      _handleProceedToNextRound),
-                  const SizedBox(width: 10),
-                  _buildActionButton(
-                      'Recount', Icons.refresh_rounded, _handleRecount),
-                  const SizedBox(width: 10),
-                  _buildIconButton(
-                      Icons.download_rounded, _handleExportData),
-                ],
-              ),
-            );
-          },
-        );
-      },
+    final int totalVotes = _cumulativeData.values.fold(0, (a, b) => a + b);
+    final roundVotes = _displayedRoundData.fold(0, (sum, r) => sum + r.voteCount);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [_primary, _primaryDark]),
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [
+          BoxShadow(
+              color: _primary.withOpacity(0.3),
+              blurRadius: 20,
+              offset: const Offset(0, 8))
+        ],
+      ),
+      child: Row(
+        children: [
+          const Text('Result Display System',
+              style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  color: _white,
+                  letterSpacing: -0.5)),
+          const SizedBox(width: 16),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+                color: _success.withOpacity(0.2),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: _success.withOpacity(0.5))),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                      color: _cuConnected ? _success : _error,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                            color: (_cuConnected ? _success : _error)
+                                .withOpacity(0.6),
+                            blurRadius: 6,
+                            spreadRadius: 2)
+                      ]),
+                ),
+                const SizedBox(width: 6),
+                Text(_cuConnected ? 'LIVE' : 'OFFLINE',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: _cuConnected ? _success : _error,
+                        letterSpacing: 0.5)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 32),
+          Container(width: 1, height: 40, color: _white.withOpacity(0.2)),
+          const SizedBox(width: 28),
+          _buildLabeledValue('AC/AS No.', _acAsNumber),
+          const SizedBox(width: 24),
+          Container(width: 1, height: 40, color: _white.withOpacity(0.2)),
+          const SizedBox(width: 24),
+          _buildLabeledValue('PC No.', _pcNumber),
+          const Spacer(),
+          if (_cuId != null) ...[
+            _buildStatChip('CU', _cuId!),
+            const SizedBox(width: 10),
+          ],
+          _buildStatChip('Received', _pendingRound > 0 ? 'R$_pendingRound' : '0'),
+          const SizedBox(width: 10),
+          _buildStatChip(
+              'Displaying', _displayedRound > 0 ? 'R$_displayedRound' : '0'),
+          const SizedBox(width: 10),
+          _buildStatChip(
+              'Round Votes', _displayedRound > 0 ? '$roundVotes' : '0'),
+          const SizedBox(width: 10),
+          _buildStatChip('Cumulative', '$totalVotes'),
+          const SizedBox(width: 24),
+          Container(width: 1, height: 40, color: _white.withOpacity(0.2)),
+          const SizedBox(width: 24),
+          // START button
+          _buildActionButton(
+              'START', Icons.play_arrow_rounded, _handleStartClicked),
+          const SizedBox(width: 10),
+          // Hard Reset button
+          _buildActionButton(
+              'Hard Reset', Icons.restart_alt_rounded, _handleHardReset,
+              color: _error.withOpacity(0.7)),
+          const SizedBox(width: 10),
+          _buildIconButton(Icons.download_rounded, _handleExportData),
+        ],
+      ),
     );
   }
 
@@ -1206,17 +975,17 @@ class _CountingScreenState extends State<CountingScreen> {
   }
 
   Widget _buildActionButton(
-      String label, IconData icon, VoidCallback onPressed) {
+      String label, IconData icon, VoidCallback onPressed,
+      {Color? color}) {
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onPressed,
         borderRadius: BorderRadius.circular(10),
         child: Container(
-          padding:
-              const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           decoration: BoxDecoration(
-              color: _white.withOpacity(0.15),
+              color: color ?? _white.withOpacity(0.15),
               borderRadius: BorderRadius.circular(10),
               border: Border.all(color: _white.withOpacity(0.25))),
           child: Row(
@@ -1254,183 +1023,252 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  Widget _buildMainGrid() {
-    return Column(
+  // 
+  // Main content â€” 50 / 50 split
+  // 
+
+  Widget _buildMainContent() {
+    return Row(
       children: [
+        // Left 50%: Cumulative candidate-wise results
         Expanded(
-          child: Row(
-            children: [
-              Expanded(
-                flex: 4,
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 8, bottom: 8),
-                  child: _buildCandidateSummaryCard(),
-                ),
-              ),
-              for (int i = 0; i < 5; i++)
-                Expanded(
-                  child: Padding(
-                    padding:
-                        EdgeInsets.only(right: i < 4 ? 8 : 0, bottom: 8),
-                    child: i < _controlUnitIps.length
-                        ? _buildControlUnitCard(_controlUnitIps[i], i + 1)
-                        : _buildEmptyUnitSlot(i + 1),
-                  ),
-                ),
-            ],
+          child: Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: _buildCumulativeResultsCard(),
           ),
         ),
+        // Right 50%: CU round result data
         Expanded(
-          child: Row(
-            children: [
-              for (int i = 5; i < 14; i++)
-                Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.only(right: i < 13 ? 8 : 0),
-                    child: i < _controlUnitIps.length
-                        ? _buildControlUnitCard(_controlUnitIps[i], i + 1)
-                        : _buildEmptyUnitSlot(i + 1),
-                  ),
-                ),
-            ],
+          child: Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: _buildCuResultCard(),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildEmptyUnitSlot(int unitNumber) {
+  // 
+  // Left panel: Cumulative results
+  // 
+
+  Widget _buildCumulativeResultsCard() {
+    final orderedCandidates = _isCandidateAutoScrolling
+        ? _candidateNames.reversed.toList()
+        : _candidateNames;
+
+    final total = orderedCandidates.length;
+    final start =
+        _candidateScrollIndex.clamp(0, total > 0 ? total - 1 : 0);
+    final end = (start + _candidateDisplayLimit).clamp(0, total);
+    final visibleCandidates =
+        start < total ? orderedCandidates.sublist(start, end) : <String>[];
+
+    final col1 = visibleCandidates.take(_candidatesPerColumn).toList();
+    final col2 = visibleCandidates
+        .skip(_candidatesPerColumn)
+        .take(_candidatesPerColumn)
+        .toList();
+
     return Container(
       decoration: BoxDecoration(
         color: _bgCard,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: _border, width: 1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _primary, width: 2.5),
+        boxShadow: [
+          BoxShadow(
+              color: _primary.withOpacity(0.15),
+              blurRadius: 24,
+              offset: const Offset(0, 8),
+              spreadRadius: 2),
+          BoxShadow(
+              color: Colors.black.withOpacity(0.08),
+              blurRadius: 12,
+              offset: const Offset(0, 4)),
+        ],
       ),
       child: Column(
         children: [
+          // Header
           Container(
             padding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: _primarySoft,
-              borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(9), topRight: Radius.circular(9)),
-            ),
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: const BoxDecoration(
+                color: _primary,
+                borderRadius: BorderRadius.only(
+                    topLeft: Radius.circular(9),
+                    topRight: Radius.circular(9))),
             child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Expanded(
-                  child: Text(
-                    'CU-${unitNumber.toString().padLeft(2, '0')}',
-                    style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: _textSecondary),
+                const Text('Cumulative Results â€“ Candidate-wise',
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: _white,
+                        letterSpacing: 0.2)),
+                if (_displayedRound > 0) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 3),
+                    decoration: BoxDecoration(
+                        color: _white.withOpacity(0.15),
+                        borderRadius: BorderRadius.circular(10)),
+                    child: Text('Rounds 1â€“$_displayedRound',
+                        style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: _white)),
                   ),
-                ),
-                Container(
-                    width: 8,
-                    height: 8,
-                    decoration: const BoxDecoration(
-                        color: _error, shape: BoxShape.circle)),
+                ],
               ],
             ),
           ),
-          const Expanded(
-            child: Center(
-              child: Text('Waiting...',
-                  style: TextStyle(
-                      fontSize: 12,
-                      color: _textMuted,
-                      fontWeight: FontWeight.w600)),
+          // Column headers
+          Container(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: const BoxDecoration(
+                color: _headerLight,
+                border:
+                    Border(bottom: BorderSide(color: _border, width: 1))),
+            child: Row(
+              children: [
+                Expanded(child: _buildColumnHeader('Total Votes')),
+                Container(
+                    width: 1,
+                    height: 18,
+                    margin: const EdgeInsets.symmetric(horizontal: 8),
+                    color: _primaryLight.withOpacity(0.3)),
+                Expanded(child: _buildColumnHeader('Total Votes')),
+              ],
             ),
+          ),
+          // Data rows
+          Expanded(
+            child: _displayedRound <= 0
+                ? _buildEmptyState(
+                    'Press START to display results',
+                    Icons.play_circle_outline_rounded)
+                : visibleCandidates.isEmpty
+                    ? _buildEmptyState(
+                        'No data available', Icons.inbox_rounded)
+                    : Row(
+                        children: [
+                          Expanded(
+                            child: _buildCandidateColumn(
+                                col1, _cumulativeData, start, showTotal: true),
+                          ),
+                          Container(width: 1, color: _border),
+                          Expanded(
+                            child: _buildCandidateColumn(
+                                col2,
+                                _cumulativeData,
+                                start + _candidatesPerColumn,
+                                showTotal: true),
+                          ),
+                        ],
+                      ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildControlUnitCard(String ip, int unitNumber) {
-    final isConnected = _connectionStatus[ip] ?? false;
-    final serialNumber = _controlUnitSerialNumbers[ip] ??
-        'CU-${unitNumber.toString().padLeft(2, '0')}';
-    final candidateOrder = _controlUnitCandidateOrder[ip] ?? [];
-    final candidateVotes = _controlUnitCandidateVotes[ip] ?? {};
-    final isAutoScrolling = _isControlUnitAutoScrolling[ip] ?? false;
-    final scrollIndex = _controlUnitScrollIndex[ip] ?? 0;
+  // 
+  // Right panel: CU round result data
+  // 
 
-    List<String> displayOrder =
-        isAutoScrolling ? candidateOrder.reversed.toList() : candidateOrder;
-
-    List<MapEntry<String, int>> visibleCandidates;
-    if (displayOrder.length > _controlUnitDisplayLimit) {
-      final start = scrollIndex.clamp(0, displayOrder.length - 1);
-      final end =
-          (start + _controlUnitDisplayLimit).clamp(0, displayOrder.length);
-      visibleCandidates = displayOrder
-          .sublist(start, end)
-          .map((n) => MapEntry(n, candidateVotes[n] ?? 0))
-          .toList();
-    } else {
-      visibleCandidates = displayOrder
-          .map((n) => MapEntry(n, candidateVotes[n] ?? 0))
-          .toList();
+  Widget _buildCuResultCard() {
+    // Build a map from the displayed round's CU data.
+    final Map<String, int> cuRoundVotes = {};
+    for (final row in _displayedRoundData) {
+      cuRoundVotes[row.candidateName] =
+          (cuRoundVotes[row.candidateName] ?? 0) + row.voteCount;
     }
+
+    // CU result candidates: same order as cumulative for consistency.
+    final candidates = _candidateNames;
+    final col1 = candidates.take(_candidatesPerColumn).toList();
+    final col2 = candidates
+        .skip(_candidatesPerColumn)
+        .take(_candidatesPerColumn)
+        .toList();
 
     return Container(
       decoration: BoxDecoration(
         color: _bgCard,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(
-            color: isConnected ? _primary.withOpacity(0.5) : _border,
-            width: isConnected ? 1.5 : 1),
+            color: _cuConnected ? _primary.withOpacity(0.6) : _border,
+            width: _cuConnected ? 2 : 1),
         boxShadow: [
           BoxShadow(
-              color: isConnected
-                  ? _primary.withOpacity(0.08)
-                  : Colors.black.withOpacity(0.03),
-              blurRadius: 10,
-              offset: const Offset(0, 3))
+              color: _cuConnected
+                  ? _primary.withOpacity(0.12)
+                  : Colors.black.withOpacity(0.05),
+              blurRadius: 20,
+              offset: const Offset(0, 6)),
         ],
       ),
       child: Column(
         children: [
+          // Header
           Container(
             padding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             decoration: BoxDecoration(
-              color: isConnected ? _primary : _primarySoft,
-              borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(9),
-                  topRight: Radius.circular(9)),
-            ),
+                color: _cuConnected ? _primary : _primarySoft,
+                borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(9),
+                    topRight: Radius.circular(9))),
             child: Row(
               children: [
+                Icon(Icons.device_hub_rounded,
+                    size: 16,
+                    color: _cuConnected
+                        ? _white.withOpacity(0.8)
+                        : _textSecondary),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    serialNumber,
+                    _cuId != null
+                        ? 'Control Unit: $_cuId'
+                        : 'Control Unit: Waiting...',
                     style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: isConnected ? _white : _textSecondary,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color:
+                            _cuConnected ? _white : _textSecondary,
                         letterSpacing: 0.2),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                InkWell(
-                  onTap: () => _handleControlUnitRecount(ip),
-                  child: Icon(Icons.refresh_rounded,
-                      size: 14,
-                      color:
-                          isConnected ? _white.withOpacity(0.8) : _textMuted),
-                ),
-                const SizedBox(width: 6),
+                if (_displayedRound > 0)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 3),
+                    decoration: BoxDecoration(
+                        color: _cuConnected
+                            ? _white.withOpacity(0.15)
+                            : _primary.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(10)),
+                    child: Text('Round $_displayedRound',
+                        style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color:
+                                _cuConnected ? _white : _primary)),
+                  ),
+                const SizedBox(width: 8),
                 Container(
                   width: 8,
                   height: 8,
                   decoration: BoxDecoration(
-                    color: isConnected ? _success : _error,
+                    color: _cuConnected ? _success : _error,
                     shape: BoxShape.circle,
-                    boxShadow: isConnected
+                    boxShadow: _cuConnected
                         ? [
                             BoxShadow(
                                 color: _success.withOpacity(0.5),
@@ -1443,207 +1281,73 @@ class _CountingScreenState extends State<CountingScreen> {
               ],
             ),
           ),
+          // Column headers
+          Container(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: const BoxDecoration(
+                color: _headerLight,
+                border:
+                    Border(bottom: BorderSide(color: _border, width: 1))),
+            child: Row(
+              children: [
+                Expanded(
+                    child: _buildColumnHeader(
+                        _displayedRound > 0
+                            ? 'Round $_displayedRound Votes'
+                            : 'Votes')),
+                Container(
+                    width: 1,
+                    height: 18,
+                    margin: const EdgeInsets.symmetric(horizontal: 8),
+                    color: _primaryLight.withOpacity(0.3)),
+                Expanded(
+                    child: _buildColumnHeader(
+                        _displayedRound > 0
+                            ? 'Round $_displayedRound Votes'
+                            : 'Votes')),
+              ],
+            ),
+          ),
+          // Data rows
           Expanded(
-            child: visibleCandidates.isEmpty
-                ? Center(
-                    child: Text(
-                        isConnected ? 'Waiting...' : 'Offline',
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: _textMuted.withOpacity(0.7),
-                            fontWeight: FontWeight.w600)),
-                  )
-                : Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 6, vertical: 4),
-                    child: Column(
-                      children: List.generate(_controlUnitDisplayLimit,
-                          (index) {
-                        if (index >= visibleCandidates.length) {
-                          return const Expanded(child: SizedBox());
-                        }
-                        return Expanded(
-                          child: Container(
-                            margin:
-                                const EdgeInsets.symmetric(vertical: 1),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8),
-                            decoration: BoxDecoration(
-                              color: index.isEven
-                                  ? _bgCardAlt
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    visibleCandidates[index].key,
-                                    style: const TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w800,
-                                        color: _textPrimary),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                Text(
-                                  '${visibleCandidates[index].value}',
-                                  style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w900,
-                                      color: _primary),
-                                ),
-                              ],
-                            ),
+            child: _displayedRound <= 0
+                ? _buildEmptyState(
+                    _pendingRound > 0
+                        ? 'Round $_pendingRound received. Press START to display.'
+                        : 'Waiting for counting data...',
+                    _pendingRound > 0
+                        ? Icons.play_circle_outline_rounded
+                        : Icons.hourglass_empty_rounded)
+                : candidates.isEmpty
+                    ? _buildEmptyState(
+                        'No data available', Icons.inbox_rounded)
+                    : Row(
+                        children: [
+                          Expanded(
+                            child: _buildCandidateColumn(
+                                col1, cuRoundVotes, 0,
+                                showTotal: false),
                           ),
-                        );
-                      }),
-                    ),
-                  ),
+                          Container(width: 1, color: _border),
+                          Expanded(
+                            child: _buildCandidateColumn(
+                                col2, cuRoundVotes, _candidatesPerColumn,
+                                showTotal: false),
+                          ),
+                        ],
+                      ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildCandidateSummaryCard() {
-    return FutureBuilder<List<RoundWiseResult>>(
-      future: _database.getRoundWiseResults(),
-      builder: (context, roundSnapshot) {
-        final Map<String, int> currentRoundVotes = {};
-        if (roundSnapshot.hasData) {
-          for (final r in roundSnapshot.data!) {
-            if (r.roundNumber == _currentRound) {
-              currentRoundVotes[r.candidateName] = r.totalVotes;
-            }
-          }
-        }
-        return FutureBuilder<List<TotalResult>>(
-          future: _database.getTotalResults(),
-          builder: (context, totalSnapshot) {
-            final Map<String, int> totalVotesMap = {};
-            if (totalSnapshot.hasData) {
-              for (final r in totalSnapshot.data!) {
-                totalVotesMap[r.candidateName] = r.totalVotes;
-              }
-            }
+  // 
+  // Shared table widgets
+  // 
 
-            List<String> orderedCandidates = _isCandidateTableAutoScrolling
-                ? _aggregateCandidateOrder.reversed.toList()
-                : _aggregateCandidateOrder;
-
-            final total = orderedCandidates.length;
-            final start =
-                _candidateTableScrollIndex.clamp(0, total > 0 ? total - 1 : 0);
-            final end =
-                (start + _candidateTableDisplayLimit).clamp(0, total);
-            final visibleCandidates =
-                start < total ? orderedCandidates.sublist(start, end) : [];
-
-            final col1 = visibleCandidates.take(_candidatesPerColumn).toList();
-            final col2 = visibleCandidates
-                .skip(_candidatesPerColumn)
-                .take(_candidatesPerColumn)
-                .toList();
-
-            return Container(
-              decoration: BoxDecoration(
-                color: _bgCard,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: _primary, width: 2.5),
-                boxShadow: [
-                  BoxShadow(
-                      color: _primary.withOpacity(0.15),
-                      blurRadius: 24,
-                      offset: const Offset(0, 8),
-                      spreadRadius: 2),
-                  BoxShadow(
-                      color: Colors.black.withOpacity(0.08),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4)),
-                ],
-              ),
-              child: Column(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 10),
-                    decoration: const BoxDecoration(
-                        color: _primary,
-                        borderRadius: BorderRadius.only(
-                            topLeft: Radius.circular(9),
-                            topRight: Radius.circular(9))),
-                    child: const Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text('Total Votes Polled – Candidate-wise',
-                            style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w700,
-                                color: _white,
-                                letterSpacing: 0.2)),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 10),
-                    decoration: const BoxDecoration(
-                        color: _headerLight,
-                        border: Border(
-                            bottom: BorderSide(color: _border, width: 1))),
-                    child: Row(
-                      children: [
-                        Expanded(child: _buildColumnHeader()),
-                        Container(
-                            width: 1,
-                            height: 18,
-                            margin:
-                                const EdgeInsets.symmetric(horizontal: 8),
-                            color: _primaryLight.withOpacity(0.3)),
-                        Expanded(child: _buildColumnHeader()),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: visibleCandidates.isEmpty
-                        ? const Center(
-                            child: Text('No votes yet',
-                                style: TextStyle(
-                                    fontSize: 14,
-                                    color: _textMuted,
-                                    fontWeight: FontWeight.w600)),
-                          )
-                        : Row(
-                            children: [
-                              Expanded(
-                                child: _buildCandidateColumn(
-                                    col1.cast<String>(),
-                                    currentRoundVotes,
-                                    totalVotesMap,
-                                    start),
-                              ),
-                              Container(width: 1, color: _border),
-                              Expanded(
-                                child: _buildCandidateColumn(
-                                    col2.cast<String>(),
-                                    currentRoundVotes,
-                                    totalVotesMap,
-                                    start + _candidatesPerColumn),
-                              ),
-                            ],
-                          ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _buildColumnHeader() {
+  Widget _buildColumnHeader(String votesLabel) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
@@ -1664,20 +1368,12 @@ class _CountingScreenState extends State<CountingScreen> {
                     color: _primary.withOpacity(0.9))),
           ),
           Expanded(
-            child: Text('Round $_currentRound',
+            child: Text(votesLabel,
                 textAlign: TextAlign.center,
                 style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
                     color: _primary.withOpacity(0.7))),
-          ),
-          Expanded(
-            child: Text('Total',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: _primary.withOpacity(0.9))),
           ),
         ],
       ),
@@ -1686,10 +1382,10 @@ class _CountingScreenState extends State<CountingScreen> {
 
   Widget _buildCandidateColumn(
     List<String> candidates,
-    Map<String, int> currentRoundVotes,
-    Map<String, int> totalVotesMap,
-    int startIndex,
-  ) {
+    Map<String, int> votesMap,
+    int startIndex, {
+    required bool showTotal,
+  }) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
       child: LayoutBuilder(
@@ -1713,8 +1409,7 @@ class _CountingScreenState extends State<CountingScreen> {
               }
 
               final name = candidates[index];
-              final roundVotes = currentRoundVotes[name] ?? 0;
-              final totalVotes = totalVotesMap[name] ?? 0;
+              final votes = votesMap[name] ?? 0;
               final displayIndex = startIndex + index + 1;
 
               return SizedBox(
@@ -1747,29 +1442,29 @@ class _CountingScreenState extends State<CountingScreen> {
                             overflow: TextOverflow.ellipsis),
                       ),
                       Expanded(
-                        child: Text('$roundVotes',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w800,
-                                color: _primaryLight)),
-                      ),
-                      Expanded(
-                        child: Center(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                                color: _primary.withOpacity(0.1),
-                                borderRadius: BorderRadius.circular(6)),
-                            child: Text('$totalVotes',
+                        child: showTotal
+                            ? Center(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                      color: _primary.withOpacity(0.1),
+                                      borderRadius:
+                                          BorderRadius.circular(6)),
+                                  child: Text('$votes',
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w900,
+                                          color: _primary)),
+                                ),
+                              )
+                            : Text('$votes',
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(
                                     fontSize: 14,
-                                    fontWeight: FontWeight.w900,
-                                    color: _primary)),
-                          ),
-                        ),
+                                    fontWeight: FontWeight.w800,
+                                    color: _primaryLight)),
                       ),
                     ],
                   ),
@@ -1781,4 +1476,24 @@ class _CountingScreenState extends State<CountingScreen> {
       ),
     );
   }
+
+  Widget _buildEmptyState(String message, IconData icon) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 36, color: _textMuted.withOpacity(0.5)),
+          const SizedBox(height: 12),
+          Text(message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                  fontSize: 14,
+                  color: _textMuted,
+                  fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
 }
+
+

@@ -1,5 +1,4 @@
-import 'package:flutter/material.dart';
-import 'monitoring_screen.dart';
+﻿import 'package:flutter/material.dart';
 import 'counting_screen.dart';
 
 class ModeSelectionScreen extends StatelessWidget {
@@ -56,7 +55,7 @@ class ModeSelectionScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 24),
-              
+
               // Title
               const Text(
                 'Result Display System',
@@ -68,10 +67,10 @@ class ModeSelectionScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              
+
               // Subtitle
               Text(
-                'Select a mode to continue',
+                'Election Counting Display',
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w500,
@@ -79,50 +78,30 @@ class ModeSelectionScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 60),
-              
-              // Mode Cards
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  _buildModeCard(
+
+              // Single mode card
+              _buildModeCard(
+                context,
+                title: 'Counting Screen',
+                description:
+                    'View real-time counting results, candidate-wise cumulative data, and CU round data with one-round delay display',
+                icon: Icons.poll_rounded,
+                accentColor: _accent,
+                onTap: () {
+                  Navigator.push(
                     context,
-                    title: 'Live Feed Mode',
-                    description: 'Monitor live camera feeds from all control units in real-time',
-                    icon: Icons.videocam_rounded,
-                    accentColor: _success,
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const MonitoringScreen(),
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 32),
-                  _buildModeCard(
-                    context,
-                    title: 'Counting Screen',
-                    description: 'View real-time counting results, statistics and candidate votes',
-                    icon: Icons.poll_rounded,
-                    accentColor: _accent,
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const CountingScreen(),
-                        ),
-                      );
-                    },
-                  ),
-                ],
+                    MaterialPageRoute(
+                      builder: (context) => const CountingScreen(),
+                    ),
+                  );
+                },
               ),
-              
+
               const SizedBox(height: 60),
-              
+
               // Footer
               Text(
-                '© 2026 Bharat Electronics Limited',
+                'Â© 2026 Bharat Electronics Limited',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w500,
@@ -149,7 +128,7 @@ class ModeSelectionScreen extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          width: 340,
+          width: 400,
           padding: const EdgeInsets.all(32),
           decoration: BoxDecoration(
             color: _white,
@@ -178,7 +157,8 @@ class ModeSelectionScreen extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: accentColor.withOpacity(0.1),
                   shape: BoxShape.circle,
-                  border: Border.all(color: accentColor.withOpacity(0.2), width: 2),
+                  border:
+                      Border.all(color: accentColor.withOpacity(0.2), width: 2),
                 ),
                 child: Icon(
                   icon,
@@ -187,7 +167,7 @@ class ModeSelectionScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 28),
-              
+
               // Title
               Text(
                 title,
@@ -199,7 +179,7 @@ class ModeSelectionScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              
+
               // Description
               Text(
                 description,
@@ -212,7 +192,7 @@ class ModeSelectionScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 28),
-              
+
               // Button
               Container(
                 width: double.infinity,

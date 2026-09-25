@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 part 'database.g.dart';
 
 // Control Unit Results Table
+// Unique constraint on (controlUnitIp, roundNumber, candidateName) to prevent duplicates.
 class ControlUnitResults extends Table {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get controlUnitIp => text()();
@@ -14,178 +15,140 @@ class ControlUnitResults extends Table {
   TextColumn get candidateName => text()();
   IntColumn get voteCount => integer()();
   DateTimeColumn get timestamp => dateTime()();
+
+  @override
+  List<Set<Column>> get uniqueKeys => [
+    {controlUnitIp, roundNumber, candidateName},
+  ];
+}
+
+// App State Table — persists round display state (single row).
+class AppState extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  // Last round number fully received from CU (stored in DB). 0 = none.
+  IntColumn get pendingRound => integer().withDefault(const Constant(0))();
+  // Round number currently shown on the display. 0 = nothing shown.
+  IntColumn get displayedRound => integer().withDefault(const Constant(0))();
 }
 
 // Audit Table
 class AuditLog extends Table {
   IntColumn get id => integer().autoIncrement()();
-  TextColumn get auditedTable => text()();  // Changed from tableName to auditedTable
+  TextColumn get auditedTable => text()();
   TextColumn get operation => text()(); // INSERT, UPDATE, DELETE
   TextColumn get recordData => text()(); // JSON string of the record
   DateTimeColumn get timestamp => dateTime()();
 }
 
-@DriftDatabase(tables: [ControlUnitResults, AuditLog])
+@DriftDatabase(tables: [ControlUnitResults, AppState, AuditLog])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
-  // Insert control unit result with audit
-  Future<int> insertControlUnitResult(ControlUnitResultsCompanion entry) async {
-    return await transaction(() async {
-      final id = await into(controlUnitResults).insert(entry);
-      
-      // Create audit log
-      await into(auditLog).insert(
-        AuditLogCompanion(
-          auditedTable: const Value('control_unit_results'),
-          operation: const Value('INSERT'),
-          recordData: Value(entry.toString()),
-          timestamp: Value(DateTime.now()),
-        ),
-      );
-      
-      return id;
-    });
-  }
-
-  // Reset votes for current round (all control units)
-  Future<void> resetCurrentRoundVotes(int roundNumber) async {
-    return await transaction(() async {
-      // Get all records for the current round
-      final recordsToReset = await (select(controlUnitResults)
-        ..where((tbl) => tbl.roundNumber.equals(roundNumber)))
-        .get();
-      
-      // Update all records to zero
-      for (final record in recordsToReset) {
-        await (update(controlUnitResults)
-          ..where((tbl) => tbl.id.equals(record.id)))
-          .write(ControlUnitResultsCompanion(voteCount: const Value(0)));
-        
-        // Create audit log
-        await into(auditLog).insert(
-          AuditLogCompanion(
-            auditedTable: const Value('control_unit_results'),
-            operation: const Value('UPDATE_RESET'),
-            recordData: Value('Reset round $roundNumber - ${record.candidateName} from ${record.voteCount} to 0'),
-            timestamp: Value(DateTime.now()),
-          ),
-        );
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+    onUpgrade: (m, from, to) async {
+      if (from < 2) {
+        // v1 -> v2: Add AppState table; recreate control_unit_results
+        // (the old schema had no unique constraint; recreating ensures the
+        //  unique index is applied). Drop first if it exists.
+        await customStatement('DROP TABLE IF EXISTS control_unit_results');
+        await m.createTable(controlUnitResults);
+        await m.createTable(appState);
       }
-    });
+    },
+    beforeOpen: (details) async {
+      await customStatement('PRAGMA journal_mode=WAL');
+      await customStatement('PRAGMA foreign_keys=ON');
+    },
+  );
+
+  // ── App State helpers ─────────────────────────────────────────────────────
+
+  /// Returns the single AppState row, creating it if it doesn't exist.
+  Future<AppStateData> getOrCreateAppState() async {
+    final rows = await select(appState).get();
+    if (rows.isNotEmpty) return rows.first;
+    final newId = await into(appState).insert(
+      const AppStateCompanion(pendingRound: Value(0), displayedRound: Value(0)),
+    );
+    return (await (select(appState)..where((t) => t.id.equals(newId))).getSingle());
   }
 
-  // Reset votes for a specific control unit in current round
-  Future<void> resetControlUnitVotes(String controlUnitIp, int roundNumber) async {
-    return await transaction(() async {
-      // Get all records for the specific control unit in current round
-      final recordsToReset = await (select(controlUnitResults)
-        ..where((tbl) => 
-          tbl.controlUnitIp.equals(controlUnitIp) & 
-          tbl.roundNumber.equals(roundNumber)))
+  /// Update persistent round display state fields.
+  Future<void> updateAppState({int? pendingRound, int? displayedRound}) async {
+    final state = await getOrCreateAppState();
+    await (update(appState)..where((t) => t.id.equals(state.id))).write(
+      AppStateCompanion(
+        pendingRound: pendingRound != null ? Value(pendingRound) : const Value.absent(),
+        displayedRound: displayedRound != null ? Value(displayedRound) : const Value.absent(),
+      ),
+    );
+  }
+
+  // ── Upsert control unit result (prevents duplicates) ─────────────────────
+
+  /// Insert or update a candidate result row for a given CU, round, candidate.
+  Future<void> upsertControlUnitResult({
+    required String controlUnitIp,
+    required int roundNumber,
+    required String candidateName,
+    required int voteCount,
+  }) async {
+    // Use Drift's InsertMode.insertOrReplace with the unique constraint
+    // (controlUnitIp, roundNumber, candidateName) to prevent duplicate rows.
+    await into(controlUnitResults).insertOnConflictUpdate(
+      ControlUnitResultsCompanion.insert(
+        controlUnitIp: controlUnitIp,
+        roundNumber: roundNumber,
+        candidateName: candidateName,
+        voteCount: voteCount,
+        timestamp: DateTime.now(),
+      ),
+    );
+  }
+
+  // ── Query: results for a specific round ──────────────────────────────────
+
+  Future<List<ControlUnitResult>> getResultsForRound(int roundNumber) async {
+    return (select(controlUnitResults)
+      ..where((t) => t.roundNumber.equals(roundNumber))
+      ..orderBy([(t) => OrderingTerm.asc(t.candidateName)]))
         .get();
-      
-      // Update all records to zero
-      for (final record in recordsToReset) {
-        await (update(controlUnitResults)
-          ..where((tbl) => tbl.id.equals(record.id)))
-          .write(ControlUnitResultsCompanion(voteCount: const Value(0)));
-        
-        // Create audit log
-        await into(auditLog).insert(
-          AuditLogCompanion(
-            auditedTable: const Value('control_unit_results'),
-            operation: const Value('UPDATE_RESET_CU'),
-            recordData: Value('Reset CU $controlUnitIp round $roundNumber - ${record.candidateName} from ${record.voteCount} to 0'),
-            timestamp: Value(DateTime.now()),
-          ),
-        );
-      }
-    });
   }
 
-  // Get round-wise aggregated results
-  Future<List<RoundWiseResult>> getRoundWiseResults() async {
+  // ── Query: cumulative candidate votes up to and including maxRound ────────
+
+  Future<Map<String, int>> getCumulativeResults(int maxRound) async {
+    if (maxRound <= 0) return {};
     final query = selectOnly(controlUnitResults)
-      ..addColumns([
-        controlUnitResults.roundNumber,
-        controlUnitResults.candidateName,
-        controlUnitResults.voteCount.sum(),
-      ])
-      ..groupBy([
-        controlUnitResults.roundNumber,
-        controlUnitResults.candidateName,
-      ])
-      ..orderBy([
-        OrderingTerm(expression: controlUnitResults.roundNumber),
-      ]);
+      ..addColumns([controlUnitResults.candidateName, controlUnitResults.voteCount.sum()])
+      ..where(controlUnitResults.roundNumber.isSmallerOrEqualValue(maxRound))
+      ..groupBy([controlUnitResults.candidateName]);
 
-    final results = await query.get();
-    
-    return results.map((row) {
-      return RoundWiseResult(
-        roundNumber: row.read(controlUnitResults.roundNumber)!,
-        candidateName: row.read(controlUnitResults.candidateName)!,
-        totalVotes: row.read(controlUnitResults.voteCount.sum()) ?? 0,
-      );
-    }).toList();
-  }
-
-  // Get total aggregated results (all rounds)
-  Future<List<TotalResult>> getTotalResults() async {
-    final query = selectOnly(controlUnitResults)
-      ..addColumns([
-        controlUnitResults.candidateName,
-        controlUnitResults.voteCount.sum(),
-      ])
-      ..groupBy([
-        controlUnitResults.candidateName,
-      ]);
-
-    final results = await query.get();
-    
-    return results.map((row) {
-      return TotalResult(
-        candidateName: row.read(controlUnitResults.candidateName)!,
-        totalVotes: row.read(controlUnitResults.voteCount.sum()) ?? 0,
-      );
-    }).toList();
-  }
-
-  // Get latest results for each control unit
-  Future<List<ControlUnitResult>> getLatestControlUnitResults() async {
-    final subquery = selectOnly(controlUnitResults)
-      ..addColumns([
-        controlUnitResults.controlUnitIp,
-        controlUnitResults.timestamp.max(),
-      ])
-      ..groupBy([controlUnitResults.controlUnitIp]);
-
-    final latestTimestamps = await subquery.get();
-    
-    final results = <ControlUnitResult>[];
-    
-    for (final row in latestTimestamps) {
-      final ip = row.read(controlUnitResults.controlUnitIp)!;
-      final maxTime = row.read(controlUnitResults.timestamp.max())!;
-      
-      final query = select(controlUnitResults)
-        ..where((tbl) => 
-          tbl.controlUnitIp.equals(ip) & 
-          tbl.timestamp.equals(maxTime)
-        );
-      
-      final unitResults = await query.get();
-      results.addAll(unitResults);
+    final rows = await query.get();
+    final result = <String, int>{};
+    for (final row in rows) {
+      final name = row.read(controlUnitResults.candidateName);
+      final votes = row.read(controlUnitResults.voteCount.sum()) ?? 0;
+      if (name != null) result[name] = votes;
     }
-    
-    return results;
+    return result;
   }
 
-  // Get all data for export
+  // ── Query: highest round number stored ───────────────────────────────────
+
+  Future<int> getHighestStoredRound() async {
+    final query = selectOnly(controlUnitResults)
+      ..addColumns([controlUnitResults.roundNumber.max()]);
+    final row = await query.getSingleOrNull();
+    return row?.read(controlUnitResults.roundNumber.max()) ?? 0;
+  }
+
+  // ── Export ───────────────────────────────────────────────────────────────
+
   Future<List<ExportDataRow>> getAllDataForExport() async {
     final allResults = await (select(controlUnitResults)
       ..orderBy([
@@ -194,7 +157,7 @@ class AppDatabase extends _$AppDatabase {
         (t) => OrderingTerm(expression: t.candidateName),
       ]))
       .get();
-    
+
     return allResults.map((result) {
       return ExportDataRow(
         id: result.id,
@@ -207,10 +170,26 @@ class AppDatabase extends _$AppDatabase {
     }).toList();
   }
 
-  // Clear all data (for testing)
-  Future<void> clearAllData() async {
-    await delete(controlUnitResults).go();
-    await delete(auditLog).go();
+  // ── Hard reset ───────────────────────────────────────────────────────────
+
+  /// Wipe all counting data and reset app state to initial values.
+  Future<void> hardReset() async {
+    await transaction(() async {
+      await delete(controlUnitResults).go();
+      await delete(appState).go();
+      // Insert a fresh state row
+      await into(appState).insert(
+        const AppStateCompanion(pendingRound: Value(0), displayedRound: Value(0)),
+      );
+      await into(auditLog).insert(
+        AuditLogCompanion(
+          auditedTable: const Value('all'),
+          operation: const Value('HARD_RESET'),
+          recordData: const Value('Hard reset performed'),
+          timestamp: Value(DateTime.now()),
+        ),
+      );
+    });
   }
 }
 
@@ -222,29 +201,7 @@ LazyDatabase _openConnection() {
   });
 }
 
-// Helper classes for query results
-class RoundWiseResult {
-  final int roundNumber;
-  final String candidateName;
-  final int totalVotes;
-
-  RoundWiseResult({
-    required this.roundNumber,
-    required this.candidateName,
-    required this.totalVotes,
-  });
-}
-
-class TotalResult {
-  final String candidateName;
-  final int totalVotes;
-
-  TotalResult({
-    required this.candidateName,
-    required this.totalVotes,
-  });
-}
-
+// Helper class for export
 class ExportDataRow {
   final int id;
   final String controlUnitIp;

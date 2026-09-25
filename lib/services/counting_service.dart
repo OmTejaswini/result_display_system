@@ -121,6 +121,20 @@ class CountingService {
 
   void dispose() => stopServer();
 
+  /// Reset in-memory state (latest results and line buffers) without stopping
+  /// the server or closing streams. Called after a Hard Reset so the server
+  /// keeps listening for the next CU connection.
+  void resetInMemoryState() {
+    _latestResults.clear();
+    for (final socket in _connectedSockets.values) {
+      socket.destroy();
+    }
+    _connectedSockets.clear();
+    _lineBuffers.clear();
+    // Notify listeners that no units are connected.
+    _connectionController.add([]);
+  }
+
   // ── Public query API ──────────────────────────────────────────────────────
 
   bool isConnected(String ip) => _connectedSockets.containsKey(ip);
