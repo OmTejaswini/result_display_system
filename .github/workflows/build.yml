@@ -1,4 +1,4 @@
-name: Build Flutter for Raspberry Pi (ARM64 Native Emulation)
+name: Build Flutter for Raspberry Pi (ARM64)
 on: [push, workflow_dispatch]
 
 jobs:
@@ -11,28 +11,30 @@ jobs:
       - name: Set up QEMU for ARM64 Emulation
         uses: docker/setup-qemu-action@v3
 
-      - name: Build inside ARM64 Ubuntu Container
-        uses: jasonacox/run-on-arch-action@v2
-        with:
-          arch: aarch64
-          distro: ubuntu24.04
-          run: |
-            # 1. Install standard system build tools
-            apt update
-            apt install -y git curl unzip clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+      - name: Build Flutter App inside Native ARM64 Docker Container
+        run: |
+          docker run --rm --platform linux/arm64 -v ${{ github.workspace }}:/workspace -w /workspace arm64v8/ubuntu:24.04 bash -c "
+            # 1. Update and install standard Linux build packages
+            apt-get update && apt-get install -y git curl unzip clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
 
-            # 2. Grab a portable version of Flutter inside the ARM64 environment
-            git clone https://github.com -b stable --depth 1
-            export PATH="$PATH:$PWD/flutter/bin"
-            
-            # 3. Configure and compile the application
+            # 2. Download portable Flutter SDK inside the container
+            git clone https://github.com -b stable --depth 1 /opt/flutter
+            export PATH=\"\$PATH:/opt/flutter/bin\"
+
+            # 3. Safe check Flutter config and initialize tools
+            git config --global --add safe.directory /workspace
+            flutter config --no-analytics
             flutter config --enable-linux-desktop
+
+            # 4. Generate Linux template structure and build the application
             flutter create --platforms=linux .
             flutter build linux --release
-            
-            # 4. Move the finished bundle to a safe workspace path
-            mkdir -p ./output-bundle
-            cp -r build/linux/arm64/release/bundle/* ./output-bundle/
+          "
+
+      - name: Move and Isolate Clean App Bundle
+        run: |
+          mkdir -p ./output-bundle
+          cp -r build/linux/arm64/release/bundle/* ./output-bundle/
 
       - name: Upload Clean ARM64 App Bundle
         uses: actions/upload-artifact@v4
