@@ -1,4 +1,4 @@
-name: Build Flutter for Raspberry Pi
+name: Build Flutter for Raspberry Pi (ARM64)
 on: [push, workflow_dispatch]
 
 jobs:
@@ -8,10 +8,11 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install Linux Dependencies
+      - name: Install ARM64 Cross-Compilers
         run: |
           sudo apt update
           sudo apt install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+          sudo apt install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -21,11 +22,16 @@ jobs:
       - name: Enable Linux Platform
         run: flutter create --platforms=linux .
 
-      - name: Build Linux App
-        run: flutter build linux --release
+      - name: Build Linux ARM64 App
+        run: |
+          flutter config --enable-linux-desktop
+          flutter build linux --release --target-platform=linux-arm64
+        env:
+          CC: aarch64-linux-gnu-gcc
+          CXX: aarch64-linux-gnu-g++
 
-      - name: Upload Finished App Binaries
+      - name: Upload Finished ARM64 Binaries
         uses: actions/upload-artifact@v4
         with:
-          name: raspberry-pi-app
-          path: build/linux/x64/release/
+          name: raspberry-pi-arm64-app
+          path: build/linux/arm64/release/bundle/
