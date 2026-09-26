@@ -1,20 +1,12 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Event types emitted by CountingService
-// ─────────────────────────────────────────────────────────────────────────────
-
 enum CountDataType {
-  /// SLNUM line received   →  key = serial number string, value = 0
   serialNumber,
-
-  /// Candidate vote line   →  key = candidate name, value = vote count
   vote,
-
-  /// END line received     →  key = '', value = 0
   end,
 }
 
@@ -32,231 +24,270 @@ class CountDataEvent {
   });
 
   @override
-  String toString() => 'CountDataEvent($ip, $type, key=$key, value=$value)';
+  String toString() {
+    return 'CountDataEvent($ip, $type, key=$key, value=$value)';
+  }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// CountingService — TCP server, port 2001
-// ─────────────────────────────────────────────────────────────────────────────
-
 class CountingService {
-  static const int _serverPort = 2001;
-  static const String _bindAddress = '0.0.0.0';
+  static const String _controlUnitIp = '127.0.0.1';
+  static const int _controlUnitPort = 65432;
 
-  ServerSocket? _serverSocket;
-  bool _isRunning = false;
+  Socket? _socket;
+  bool _isConnected = false;
 
-  // Active sockets keyed by remote IP
-  final Map<String, Socket> _connectedSockets = {};
-  // Per-IP line buffers (text protocol, newline-delimited)
-  final Map<String, StringBuffer> _lineBuffers = {};
+  final StringBuffer _lineBuffer = StringBuffer();
 
-  // Latest aggregated results: ip → { candidateName → votes }
-  final Map<String, Map<String, int>> _latestResults = {};
+  final Map<String, int> _latestResults = {};
 
-  // ── Stream controllers ────────────────────────────────────────────────────
-
-  /// Fires whenever a unit connects or disconnects.
-  /// Emits the current full list of connected IPs.
   final StreamController<List<String>> _connectionController =
       StreamController<List<String>>.broadcast();
-  Stream<List<String>> get connectionStream => _connectionController.stream;
 
-  /// Fine-grained data events (SLNUM / vote / END) from any control unit.
+  Stream<List<String>> get connectionStream =>
+      _connectionController.stream;
+
   final StreamController<CountDataEvent> _dataController =
       StreamController<CountDataEvent>.broadcast();
-  Stream<CountDataEvent> get dataStream => _dataController.stream;
 
-  /// Convenience: full results snapshot, emitted after each vote update.
-  final StreamController<Map<String, Map<String, int>>> _resultsController =
+  Stream<CountDataEvent> get dataStream =>
+      _dataController.stream;
+
+  final StreamController<Map<String, Map<String, int>>>
+      _resultsController =
       StreamController<Map<String, Map<String, int>>>.broadcast();
-  Stream<Map<String, Map<String, int>>> get controlUnitResultsStream =>
-      _resultsController.stream;
 
-  // ── Lifecycle ─────────────────────────────────────────────────────────────
+  Stream<Map<String, Map<String, int>>>
+      get controlUnitResultsStream =>
+          _resultsController.stream;
 
-  /// Bind port [_serverPort] and begin accepting control-unit connections.
-  Future<void> startServer() async {
-    if (_isRunning) return;
+  bool get isConnected => _isConnected;
+
+  List<String> getConnectedUnits() {
+    if (_isConnected) {
+      return [_controlUnitIp];
+    }
+
+    return [];
+  }
+
+  Map<String, Map<String, int>> getCurrentResults() {
+    return {
+      _controlUnitIp: Map<String, int>.from(_latestResults),
+    };
+  }
+
+  Map<String, int>? getControlUnitResult(String ip) {
+    if (ip != _controlUnitIp) {
+      return null;
+    }
+
+    return Map<String, int>.from(_latestResults);
+  }
+
+  Future<void> connectToControlUnit() async {
+    if (_isConnected) {
+      return;
+    }
+
     try {
-      _serverSocket = await ServerSocket.bind(
-        InternetAddress(_bindAddress),
-        _serverPort,
-        shared: false,
+      debugPrint(
+        '[CountingService] Connecting to CU '
+        '$_controlUnitIp:$_controlUnitPort',
       );
-      _isRunning = true;
 
-      if (kDebugMode) {
-        print('[CountingService] Listening on $_bindAddress:$_serverPort');
-      }
+      _socket = await Socket.connect(
+        _controlUnitIp,
+        _controlUnitPort,
+      );
 
-      _serverSocket!.listen(
-        _onUnitConnected,
-        onError: (e) {
-          if (kDebugMode) print('[CountingService] ServerSocket error: $e');
+      _isConnected = true;
+
+      debugPrint(
+        '[CountingService] Connected to CU '
+        '$_controlUnitIp:$_controlUnitPort',
+      );
+
+      _connectionController.add(
+        [_controlUnitIp],
+      );
+
+      _socket!.listen(
+        (data) {
+          _handleRawData(data);
+        },
+        onError: (error) {
+          debugPrint(
+            '[CountingService] Socket error: $error',
+          );
+
+          _handleDisconnect();
         },
         onDone: () {
-          if (kDebugMode) print('[CountingService] ServerSocket closed');
-          _isRunning = false;
+          debugPrint(
+            '[CountingService] CU disconnected',
+          );
+
+          _handleDisconnect();
         },
         cancelOnError: false,
       );
     } catch (e) {
-      if (kDebugMode) {
-        print('[CountingService] Failed to bind on port $_serverPort: $e');
-      }
+      debugPrint(
+        '[CountingService] Failed to connect to CU: $e',
+      );
+
+      _isConnected = false;
+      _socket = null;
+
       rethrow;
     }
   }
 
-  Future<void> stopServer() async {
-    _isRunning = false;
-    await _serverSocket?.close();
-    _serverSocket = null;
-    _disconnectAll();
-    _connectionController.close();
-    _dataController.close();
-    _resultsController.close();
-  }
+  Future<void> sendTextTrigger() async {
+    if (!_isConnected || _socket == null) {
+      debugPrint(
+        '[CountingService] Cannot send TEXT - CU not connected',
+      );
 
-  void dispose() => stopServer();
-
-  /// Reset in-memory state (latest results and line buffers) without stopping
-  /// the server or closing streams. Called after a Hard Reset so the server
-  /// keeps listening for the next CU connection.
-  void resetInMemoryState() {
-    _latestResults.clear();
-    for (final socket in _connectedSockets.values) {
-      socket.destroy();
-    }
-    _connectedSockets.clear();
-    _lineBuffers.clear();
-    // Notify listeners that no units are connected.
-    _connectionController.add([]);
-  }
-
-  // ── Public query API ──────────────────────────────────────────────────────
-
-  bool isConnected(String ip) => _connectedSockets.containsKey(ip);
-
-  List<String> getConnectedUnits() =>
-      List.unmodifiable(_connectedSockets.keys);
-
-  Map<String, Map<String, int>> getCurrentResults() =>
-      Map.unmodifiable(_latestResults);
-
-  Map<String, int>? getControlUnitResult(String ip) => _latestResults[ip];
-
-  // ── Internal — connection handling ────────────────────────────────────────
-
-  void _onUnitConnected(Socket socket) {
-    final ip = socket.remoteAddress.address;
-
-    if (kDebugMode) {
-      print('[CountingService] Control unit connected: $ip:${socket.remotePort}');
+      return;
     }
 
-    // Replace stale socket for same IP
-    _connectedSockets[ip]?.destroy();
-    _connectedSockets[ip] = socket;
-    _lineBuffers[ip] = StringBuffer();
+    try {
+      _socket!.write('TEXT\n');
+      await _socket!.flush();
 
-    _connectionController.add(getConnectedUnits().toList());
-
-    socket.listen(
-      (data) => _handleRawData(ip, data),
-      onError: (e) {
-        if (kDebugMode) print('[CountingService] Socket error [$ip]: $e');
-        _cleanupUnit(ip);
-      },
-      onDone: () {
-        if (kDebugMode) print('[CountingService] Unit disconnected: $ip');
-        _cleanupUnit(ip);
-      },
-      cancelOnError: false,
-    );
+      debugPrint(
+        '[CountingService] TEXT trigger sent to CU',
+      );
+    } catch (e) {
+      debugPrint(
+        '[CountingService] Failed to send TEXT: $e',
+      );
+    }
   }
 
-  // ── Internal — line-based protocol parser ─────────────────────────────────
+  void _handleRawData(List<int> data) {
+    final text = utf8.decode(data);
 
-  void _handleRawData(String ip, List<int> data) {
-    _lineBuffers[ip]?.write(utf8.decode(data));
+    _lineBuffer.write(text);
 
-    final buffer = _lineBuffers[ip]!.toString();
+    final buffer = _lineBuffer.toString();
     final lines = buffer.split('\n');
 
-    // Keep the last (possibly incomplete) fragment in the buffer
-    _lineBuffers[ip] = StringBuffer(lines.last);
+    _lineBuffer.clear();
+
+    if (lines.isNotEmpty) {
+      _lineBuffer.write(lines.last);
+    }
 
     for (int i = 0; i < lines.length - 1; i++) {
       final line = lines[i].trim();
-      if (line.isNotEmpty) _parseLine(ip, line);
+
+      if (line.isEmpty) {
+        continue;
+      }
+
+      _parseLine(line);
     }
   }
 
-  void _parseLine(String ip, String line) {
-    if (kDebugMode) print('[CountingService] [$ip] $line');
+  void _parseLine(String line) {
+    debugPrint(
+      '[CountingService] CU: $line',
+    );
 
-    // ── SLNUM   CU100001 ─────────────────────────────────────────────────
-    if (line.startsWith('SLNUM')) {
-      final parts = line.split(RegExp(r'\s+'));
-      if (parts.length >= 2) {
-        _dataController.add(CountDataEvent(
-          ip: ip,
-          type: CountDataType.serialNumber,
-          key: parts[1],
-        ));
-      }
-      return;
-    }
-
-    // ── END ──────────────────────────────────────────────────────────────
     if (line == 'END') {
-      _dataController.add(CountDataEvent(ip: ip, type: CountDataType.end, key: ''));
+      _dataController.add(
+        const CountDataEvent(
+          ip: _controlUnitIp,
+          type: CountDataType.end,
+          key: '',
+        ),
+      );
 
-      // The control unit closes the connection after END; clean up proactively
-      // but leave the server running for the next connection.
-      _connectedSockets[ip]?.destroy();
-      _cleanupUnit(ip);
       return;
     }
 
-    // ── CAND1   126 ──────────────────────────────────────────────────────
-    final parts = line.split(RegExp(r'\s+'));
+    if (line.startsWith('SLNUM')) {
+      final parts = line.split(',');
+
+      if (parts.length >= 2) {
+        _dataController.add(
+          CountDataEvent(
+            ip: _controlUnitIp,
+            type: CountDataType.serialNumber,
+            key: parts[1].trim(),
+          ),
+        );
+      }
+
+      return;
+    }
+
+    final parts = line.split(',');
+
     if (parts.length >= 2) {
-      final candidateName = parts[0];
-      final votes = int.tryParse(parts[1]);
+      final candidateName = parts[0].trim();
+
+      String voteText = parts[1].trim();
+
+      voteText = voteText.replaceFirst(
+        RegExp(r'^VOTES-'),
+        '',
+      );
+
+      final votes = int.tryParse(voteText);
+
       if (votes != null) {
-        // Update aggregated results
-        _latestResults[ip] ??= {};
-        _latestResults[ip]![candidateName] = votes;
+        _latestResults[candidateName] = votes;
 
-        _dataController.add(CountDataEvent(
-          ip: ip,
-          type: CountDataType.vote,
-          key: candidateName,
-          value: votes,
-        ));
+        _dataController.add(
+          CountDataEvent(
+            ip: _controlUnitIp,
+            type: CountDataType.vote,
+            key: candidateName,
+            value: votes,
+          ),
+        );
 
-        _resultsController.add(Map.from(_latestResults));
+        _resultsController.add(
+          {
+            _controlUnitIp:
+                Map<String, int>.from(_latestResults),
+          },
+        );
       }
     }
   }
 
-  // ── Internal — cleanup ────────────────────────────────────────────────────
+  void _handleDisconnect() {
+    _isConnected = false;
+    _socket = null;
 
-  void _cleanupUnit(String ip) {
-    _connectedSockets.remove(ip);
-    _lineBuffers.remove(ip);
-    _connectionController.add(getConnectedUnits().toList());
+    _connectionController.add([]);
   }
 
-  void _disconnectAll() {
-    for (final socket in _connectedSockets.values) {
-      socket.destroy();
-    }
-    _connectedSockets.clear();
-    _lineBuffers.clear();
+  Future<void> disconnect() async {
+    try {
+      await _socket?.close();
+    } catch (_) {}
+
+    _socket = null;
+    _isConnected = false;
+
+    _connectionController.add([]);
+  }
+
+  void resetInMemoryState() {
     _latestResults.clear();
+    _lineBuffer.clear();
+  }
+
+  Future<void> dispose() async {
+    await disconnect();
+
+    await _connectionController.close();
+    await _dataController.close();
+    await _resultsController.close();
   }
 }

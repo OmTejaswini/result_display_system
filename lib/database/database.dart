@@ -15,6 +15,9 @@ class ControlUnitResults extends Table {
   TextColumn get candidateName => text()();
   IntColumn get voteCount => integer()();
   DateTimeColumn get timestamp => dateTime()();
+  // receivedTimestamp: exact wall-clock time the candidate line was received
+  // from the CU. Used to replay results with the same inter-candidate delay.
+  DateTimeColumn get receivedTimestamp => dateTime().withDefault(currentDateAndTime)();
 
   @override
   List<Set<Column>> get uniqueKeys => [
@@ -45,18 +48,24 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onUpgrade: (m, from, to) async {
       if (from < 2) {
-        // v1 -> v2: Add AppState table; recreate control_unit_results
-        // (the old schema had no unique constraint; recreating ensures the
-        //  unique index is applied). Drop first if it exists.
+        // v1 -> v2: Add AppState table; recreate control_unit_results.
         await customStatement('DROP TABLE IF EXISTS control_unit_results');
         await m.createTable(controlUnitResults);
         await m.createTable(appState);
+      }
+      if (from < 3) {
+        // v2 -> v3: Add receivedTimestamp column to control_unit_results.
+        // Use ALTER TABLE to add the new column with a default value.
+        await customStatement(
+          'ALTER TABLE control_unit_results '
+          'ADD COLUMN received_timestamp INTEGER NOT NULL DEFAULT (strftime(\'%s\',\'now\') * 1000)',
+        );
       }
     },
     beforeOpen: (details) async {
@@ -91,23 +100,39 @@ class AppDatabase extends _$AppDatabase {
   // ── Upsert control unit result (prevents duplicates) ─────────────────────
 
   /// Insert or update a candidate result row for a given CU, round, candidate.
+  /// [receivedAt] is the wall-clock time the CU line was received; used for
+  /// replay timing. Defaults to DateTime.now().
   Future<void> upsertControlUnitResult({
     required String controlUnitIp,
     required int roundNumber,
     required String candidateName,
     required int voteCount,
+    DateTime? receivedAt,
   }) async {
-    // Use Drift's InsertMode.insertOrReplace with the unique constraint
-    // (controlUnitIp, roundNumber, candidateName) to prevent duplicate rows.
+    final now = receivedAt ?? DateTime.now();
     await into(controlUnitResults).insertOnConflictUpdate(
       ControlUnitResultsCompanion.insert(
         controlUnitIp: controlUnitIp,
         roundNumber: roundNumber,
         candidateName: candidateName,
         voteCount: voteCount,
-        timestamp: DateTime.now(),
+        timestamp: now,
+        receivedTimestamp: Value(now),
       ),
     );
+  }
+
+  /// Delete all results for a given CU + round number.
+  /// Used when a CU reconnects to override its previous data for that round.
+  Future<void> deleteResultsForCuAndRound({
+    required String controlUnitIp,
+    required int roundNumber,
+  }) async {
+    await (delete(controlUnitResults)
+      ..where((t) =>
+          t.controlUnitIp.equals(controlUnitIp) &
+          t.roundNumber.equals(roundNumber)))
+      .go();
   }
 
   // ── Query: results for a specific round ──────────────────────────────────
@@ -116,6 +141,16 @@ class AppDatabase extends _$AppDatabase {
     return (select(controlUnitResults)
       ..where((t) => t.roundNumber.equals(roundNumber))
       ..orderBy([(t) => OrderingTerm.asc(t.candidateName)]))
+        .get();
+  }
+
+  /// Returns results for a round ordered by [receivedTimestamp] ascending.
+  /// Used by the display engine to replay results in arrival order.
+  Future<List<ControlUnitResult>> getResultsForRoundOrderedByReceived(
+      int roundNumber) async {
+    return (select(controlUnitResults)
+      ..where((t) => t.roundNumber.equals(roundNumber))
+      ..orderBy([(t) => OrderingTerm.asc(t.receivedTimestamp)]))
         .get();
   }
 

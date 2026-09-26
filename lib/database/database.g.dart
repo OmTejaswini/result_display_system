@@ -77,6 +77,19 @@ class $ControlUnitResultsTable extends ControlUnitResults
     type: DriftSqlType.dateTime,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _receivedTimestampMeta = const VerificationMeta(
+    'receivedTimestamp',
+  );
+  @override
+  late final GeneratedColumn<DateTime> receivedTimestamp =
+      GeneratedColumn<DateTime>(
+        'received_timestamp',
+        aliasedName,
+        false,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+        defaultValue: currentDateAndTime,
+      );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -85,6 +98,7 @@ class $ControlUnitResultsTable extends ControlUnitResults
     candidateName,
     voteCount,
     timestamp,
+    receivedTimestamp,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -150,6 +164,15 @@ class $ControlUnitResultsTable extends ControlUnitResults
     } else if (isInserting) {
       context.missing(_timestampMeta);
     }
+    if (data.containsKey('received_timestamp')) {
+      context.handle(
+        _receivedTimestampMeta,
+        receivedTimestamp.isAcceptableOrUnknown(
+          data['received_timestamp']!,
+          _receivedTimestampMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -187,6 +210,10 @@ class $ControlUnitResultsTable extends ControlUnitResults
         DriftSqlType.dateTime,
         data['${effectivePrefix}timestamp'],
       )!,
+      receivedTimestamp: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}received_timestamp'],
+      )!,
     );
   }
 
@@ -204,6 +231,7 @@ class ControlUnitResult extends DataClass
   final String candidateName;
   final int voteCount;
   final DateTime timestamp;
+  final DateTime receivedTimestamp;
   const ControlUnitResult({
     required this.id,
     required this.controlUnitIp,
@@ -211,6 +239,7 @@ class ControlUnitResult extends DataClass
     required this.candidateName,
     required this.voteCount,
     required this.timestamp,
+    required this.receivedTimestamp,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -221,6 +250,7 @@ class ControlUnitResult extends DataClass
     map['candidate_name'] = Variable<String>(candidateName);
     map['vote_count'] = Variable<int>(voteCount);
     map['timestamp'] = Variable<DateTime>(timestamp);
+    map['received_timestamp'] = Variable<DateTime>(receivedTimestamp);
     return map;
   }
 
@@ -232,6 +262,7 @@ class ControlUnitResult extends DataClass
       candidateName: Value(candidateName),
       voteCount: Value(voteCount),
       timestamp: Value(timestamp),
+      receivedTimestamp: Value(receivedTimestamp),
     );
   }
 
@@ -247,6 +278,9 @@ class ControlUnitResult extends DataClass
       candidateName: serializer.fromJson<String>(json['candidateName']),
       voteCount: serializer.fromJson<int>(json['voteCount']),
       timestamp: serializer.fromJson<DateTime>(json['timestamp']),
+      receivedTimestamp: serializer.fromJson<DateTime>(
+        json['receivedTimestamp'],
+      ),
     );
   }
   @override
@@ -259,6 +293,7 @@ class ControlUnitResult extends DataClass
       'candidateName': serializer.toJson<String>(candidateName),
       'voteCount': serializer.toJson<int>(voteCount),
       'timestamp': serializer.toJson<DateTime>(timestamp),
+      'receivedTimestamp': serializer.toJson<DateTime>(receivedTimestamp),
     };
   }
 
@@ -269,6 +304,7 @@ class ControlUnitResult extends DataClass
     String? candidateName,
     int? voteCount,
     DateTime? timestamp,
+    DateTime? receivedTimestamp,
   }) => ControlUnitResult(
     id: id ?? this.id,
     controlUnitIp: controlUnitIp ?? this.controlUnitIp,
@@ -276,6 +312,7 @@ class ControlUnitResult extends DataClass
     candidateName: candidateName ?? this.candidateName,
     voteCount: voteCount ?? this.voteCount,
     timestamp: timestamp ?? this.timestamp,
+    receivedTimestamp: receivedTimestamp ?? this.receivedTimestamp,
   );
   ControlUnitResult copyWithCompanion(ControlUnitResultsCompanion data) {
     return ControlUnitResult(
@@ -291,6 +328,9 @@ class ControlUnitResult extends DataClass
           : this.candidateName,
       voteCount: data.voteCount.present ? data.voteCount.value : this.voteCount,
       timestamp: data.timestamp.present ? data.timestamp.value : this.timestamp,
+      receivedTimestamp: data.receivedTimestamp.present
+          ? data.receivedTimestamp.value
+          : this.receivedTimestamp,
     );
   }
 
@@ -302,7 +342,8 @@ class ControlUnitResult extends DataClass
           ..write('roundNumber: $roundNumber, ')
           ..write('candidateName: $candidateName, ')
           ..write('voteCount: $voteCount, ')
-          ..write('timestamp: $timestamp')
+          ..write('timestamp: $timestamp, ')
+          ..write('receivedTimestamp: $receivedTimestamp')
           ..write(')'))
         .toString();
   }
@@ -315,6 +356,7 @@ class ControlUnitResult extends DataClass
     candidateName,
     voteCount,
     timestamp,
+    receivedTimestamp,
   );
   @override
   bool operator ==(Object other) =>
@@ -325,7 +367,8 @@ class ControlUnitResult extends DataClass
           other.roundNumber == this.roundNumber &&
           other.candidateName == this.candidateName &&
           other.voteCount == this.voteCount &&
-          other.timestamp == this.timestamp);
+          other.timestamp == this.timestamp &&
+          other.receivedTimestamp == this.receivedTimestamp);
 }
 
 class ControlUnitResultsCompanion extends UpdateCompanion<ControlUnitResult> {
@@ -335,6 +378,7 @@ class ControlUnitResultsCompanion extends UpdateCompanion<ControlUnitResult> {
   final Value<String> candidateName;
   final Value<int> voteCount;
   final Value<DateTime> timestamp;
+  final Value<DateTime> receivedTimestamp;
   const ControlUnitResultsCompanion({
     this.id = const Value.absent(),
     this.controlUnitIp = const Value.absent(),
@@ -342,6 +386,7 @@ class ControlUnitResultsCompanion extends UpdateCompanion<ControlUnitResult> {
     this.candidateName = const Value.absent(),
     this.voteCount = const Value.absent(),
     this.timestamp = const Value.absent(),
+    this.receivedTimestamp = const Value.absent(),
   });
   ControlUnitResultsCompanion.insert({
     this.id = const Value.absent(),
@@ -350,6 +395,7 @@ class ControlUnitResultsCompanion extends UpdateCompanion<ControlUnitResult> {
     required String candidateName,
     required int voteCount,
     required DateTime timestamp,
+    this.receivedTimestamp = const Value.absent(),
   }) : controlUnitIp = Value(controlUnitIp),
        roundNumber = Value(roundNumber),
        candidateName = Value(candidateName),
@@ -362,6 +408,7 @@ class ControlUnitResultsCompanion extends UpdateCompanion<ControlUnitResult> {
     Expression<String>? candidateName,
     Expression<int>? voteCount,
     Expression<DateTime>? timestamp,
+    Expression<DateTime>? receivedTimestamp,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -370,6 +417,7 @@ class ControlUnitResultsCompanion extends UpdateCompanion<ControlUnitResult> {
       if (candidateName != null) 'candidate_name': candidateName,
       if (voteCount != null) 'vote_count': voteCount,
       if (timestamp != null) 'timestamp': timestamp,
+      if (receivedTimestamp != null) 'received_timestamp': receivedTimestamp,
     });
   }
 
@@ -380,6 +428,7 @@ class ControlUnitResultsCompanion extends UpdateCompanion<ControlUnitResult> {
     Value<String>? candidateName,
     Value<int>? voteCount,
     Value<DateTime>? timestamp,
+    Value<DateTime>? receivedTimestamp,
   }) {
     return ControlUnitResultsCompanion(
       id: id ?? this.id,
@@ -388,6 +437,7 @@ class ControlUnitResultsCompanion extends UpdateCompanion<ControlUnitResult> {
       candidateName: candidateName ?? this.candidateName,
       voteCount: voteCount ?? this.voteCount,
       timestamp: timestamp ?? this.timestamp,
+      receivedTimestamp: receivedTimestamp ?? this.receivedTimestamp,
     );
   }
 
@@ -412,6 +462,9 @@ class ControlUnitResultsCompanion extends UpdateCompanion<ControlUnitResult> {
     if (timestamp.present) {
       map['timestamp'] = Variable<DateTime>(timestamp.value);
     }
+    if (receivedTimestamp.present) {
+      map['received_timestamp'] = Variable<DateTime>(receivedTimestamp.value);
+    }
     return map;
   }
 
@@ -423,7 +476,8 @@ class ControlUnitResultsCompanion extends UpdateCompanion<ControlUnitResult> {
           ..write('roundNumber: $roundNumber, ')
           ..write('candidateName: $candidateName, ')
           ..write('voteCount: $voteCount, ')
-          ..write('timestamp: $timestamp')
+          ..write('timestamp: $timestamp, ')
+          ..write('receivedTimestamp: $receivedTimestamp')
           ..write(')'))
         .toString();
   }
@@ -1073,6 +1127,7 @@ typedef $$ControlUnitResultsTableCreateCompanionBuilder =
       required String candidateName,
       required int voteCount,
       required DateTime timestamp,
+      Value<DateTime> receivedTimestamp,
     });
 typedef $$ControlUnitResultsTableUpdateCompanionBuilder =
     ControlUnitResultsCompanion Function({
@@ -1082,6 +1137,7 @@ typedef $$ControlUnitResultsTableUpdateCompanionBuilder =
       Value<String> candidateName,
       Value<int> voteCount,
       Value<DateTime> timestamp,
+      Value<DateTime> receivedTimestamp,
     });
 
 class $$ControlUnitResultsTableFilterComposer
@@ -1120,6 +1176,11 @@ class $$ControlUnitResultsTableFilterComposer
 
   ColumnFilters<DateTime> get timestamp => $composableBuilder(
     column: $table.timestamp,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get receivedTimestamp => $composableBuilder(
+    column: $table.receivedTimestamp,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -1162,6 +1223,11 @@ class $$ControlUnitResultsTableOrderingComposer
     column: $table.timestamp,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<DateTime> get receivedTimestamp => $composableBuilder(
+    column: $table.receivedTimestamp,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$ControlUnitResultsTableAnnotationComposer
@@ -1196,6 +1262,11 @@ class $$ControlUnitResultsTableAnnotationComposer
 
   GeneratedColumn<DateTime> get timestamp =>
       $composableBuilder(column: $table.timestamp, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get receivedTimestamp => $composableBuilder(
+    column: $table.receivedTimestamp,
+    builder: (column) => column,
+  );
 }
 
 class $$ControlUnitResultsTableTableManager
@@ -1244,6 +1315,7 @@ class $$ControlUnitResultsTableTableManager
                 Value<String> candidateName = const Value.absent(),
                 Value<int> voteCount = const Value.absent(),
                 Value<DateTime> timestamp = const Value.absent(),
+                Value<DateTime> receivedTimestamp = const Value.absent(),
               }) => ControlUnitResultsCompanion(
                 id: id,
                 controlUnitIp: controlUnitIp,
@@ -1251,6 +1323,7 @@ class $$ControlUnitResultsTableTableManager
                 candidateName: candidateName,
                 voteCount: voteCount,
                 timestamp: timestamp,
+                receivedTimestamp: receivedTimestamp,
               ),
           createCompanionCallback:
               ({
@@ -1260,6 +1333,7 @@ class $$ControlUnitResultsTableTableManager
                 required String candidateName,
                 required int voteCount,
                 required DateTime timestamp,
+                Value<DateTime> receivedTimestamp = const Value.absent(),
               }) => ControlUnitResultsCompanion.insert(
                 id: id,
                 controlUnitIp: controlUnitIp,
@@ -1267,6 +1341,7 @@ class $$ControlUnitResultsTableTableManager
                 candidateName: candidateName,
                 voteCount: voteCount,
                 timestamp: timestamp,
+                receivedTimestamp: receivedTimestamp,
               ),
           withReferenceMapper: (p0) => p0
               .map(
