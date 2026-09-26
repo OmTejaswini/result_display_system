@@ -17,18 +17,22 @@ jobs:
             # 1. Update and install standard Linux build packages
             apt-get update && apt-get install -y git curl unzip clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
 
-            # 2. Download portable Flutter SDK inside the container
-            git clone https://github.com -b stable --depth 1 /opt/flutter
-            export PATH=\"\$PATH:/opt/flutter/bin\"
+            # 2. Download stable Flutter SDK into a static container path
+            git clone https://github.com/flutter/flutter.git -b stable --depth 1 /opt/flutter
 
-            # 3. Safe check Flutter config and initialize tools
+            # 3. Add absolute path safe verification parameters
             git config --global --add safe.directory /workspace
-            flutter config --no-analytics
-            flutter config --enable-linux-desktop
 
-            # 4. Generate Linux template structure and build the application
-            flutter create --platforms=linux .
-            flutter build linux --release
+            # 4. Initialize the Flutter toolchain securely
+            /opt/flutter/bin/flutter doctor
+
+            # 5. Trigger configuration using direct paths
+            /opt/flutter/bin/flutter config --no-analytics
+            /opt/flutter/bin/flutter config --enable-linux-desktop
+
+            # 6. Reinitialize internal platform files and build the binary
+            /opt/flutter/bin/flutter create --platforms=linux .
+            /opt/flutter/bin/flutter build linux --release
           "
 
       - name: Move and Isolate Clean App Bundle
