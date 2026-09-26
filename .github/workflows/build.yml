@@ -1,4 +1,4 @@
-name: Build Flutter for Raspberry Pi (ARM64)
+name: Build Flutter for Raspberry Pi (ARM64 Native Emulation)
 on: [push, workflow_dispatch]
 
 jobs:
@@ -8,30 +8,34 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install ARM64 Cross-Compilers
-        run: |
-          sudo apt update
-          sudo apt install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
-          sudo apt install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+      - name: Set up QEMU for ARM64 Emulation
+        uses: docker/setup-qemu-action@v3
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+      - name: Build inside ARM64 Ubuntu Container
+        uses: jasonacox/run-on-arch-action@v2
         with:
-          channel: 'stable'
+          arch: aarch64
+          distro: ubuntu24.04
+          run: |
+            # 1. Install standard system build tools
+            apt update
+            apt install -y git curl unzip clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
 
-      - name: Enable Linux Platform
-        run: flutter create --platforms=linux .
+            # 2. Grab a portable version of Flutter inside the ARM64 environment
+            git clone https://github.com -b stable --depth 1
+            export PATH="$PATH:$PWD/flutter/bin"
+            
+            # 3. Configure and compile the application
+            flutter config --enable-linux-desktop
+            flutter create --platforms=linux .
+            flutter build linux --release
+            
+            # 4. Move the finished bundle to a safe workspace path
+            mkdir -p ./output-bundle
+            cp -r build/linux/arm64/release/bundle/* ./output-bundle/
 
-      - name: Build Linux ARM64 App
-        run: |
-          flutter config --enable-linux-desktop
-          flutter build linux --release --target-platform=linux-arm64
-        env:
-          CC: aarch64-linux-gnu-gcc
-          CXX: aarch64-linux-gnu-g++
-
-      - name: Upload Finished ARM64 Binaries
+      - name: Upload Clean ARM64 App Bundle
         uses: actions/upload-artifact@v4
         with:
           name: raspberry-pi-arm64-app
-          path: build/linux/arm64/release/bundle/
+          path: ./output-bundle/
