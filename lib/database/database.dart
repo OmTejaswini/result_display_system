@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
@@ -6,66 +7,98 @@ import 'package:path/path.dart' as p;
 
 part 'database.g.dart';
 
-// Control Unit Results Table
-// Unique constraint on (controlUnitIp, roundNumber, candidateName) to prevent duplicates.
-class ControlUnitResults extends Table {
+// ── 1. control_units ─────────────────────────────────────────────────────────
+// Stores the details and current polling information of each Control Unit.
+class ControlUnits extends Table {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get controlUnitIp => text()();
-  IntColumn get roundNumber => integer()();
-  TextColumn get candidateName => text()();
-  IntColumn get voteCount => integer()();
-  DateTimeColumn get timestamp => dateTime()();
-  // receivedTimestamp: exact wall-clock time the candidate line was received
-  // from the CU. Used to replay results with the same inter-candidate delay.
-  DateTimeColumn get receivedTimestamp => dateTime().withDefault(currentDateAndTime)();
+  IntColumn get controlUnitPort => integer().withDefault(const Constant(0))();
+  IntColumn get totalCandidates => integer().withDefault(const Constant(0))();
+  IntColumn get totalPolledVotes => integer().withDefault(const Constant(0))();
+  IntColumn get isConnected => integer().withDefault(const Constant(0))();
+  IntColumn get lastConnectedTimestamp => integer().withDefault(const Constant(0))();
 
   @override
   List<Set<Column>> get uniqueKeys => [
-    {controlUnitIp, roundNumber, candidateName},
+    {controlUnitIp},
   ];
 }
 
-// App State Table — persists round display state (single row).
+// ── 2. cu_candidate_results ──────────────────────────────────────────────────
+// Stores the CURRENT/LATEST vote count reported by each CU for each candidate.
+// Unique on (control_unit_id, candidate_name) — ONE row per CU+candidate.
+// Round number is NOT part of the unique key; updates replace the existing row.
+class CuCandidateResults extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  IntColumn get controlUnitId => integer().references(ControlUnits, #id)();
+  TextColumn get candidateName => text()();
+  IntColumn get voteCount => integer().withDefault(const Constant(0))();
+  IntColumn get receivedTimestamp => integer().withDefault(const Constant(0))();
+
+  @override
+  List<Set<Column>> get uniqueKeys => [
+    {controlUnitId, candidateName},
+  ];
+}
+
+// ── 3. candidate_cumulative ──────────────────────────────────────────────────
+// Stores the total cumulative votes for each candidate across all rounds.
+// Updated atomically with cu_candidate_results via delta logic.
+class CandidateCumulative extends Table {
+  TextColumn get candidateName => text()();
+  IntColumn get cumulativeVotes => integer().withDefault(const Constant(0))();
+  IntColumn get updatedTimestamp => integer().withDefault(const Constant(0))();
+
+  @override
+  Set<Column> get primaryKey => {candidateName};
+}
+
+// ── 4. app_state ─────────────────────────────────────────────────────────────
+// Stores the current round/display state (single row).
 class AppState extends Table {
   IntColumn get id => integer().autoIncrement()();
-  // Last round number fully received from CU (stored in DB). 0 = none.
   IntColumn get pendingRound => integer().withDefault(const Constant(0))();
-  // Round number currently shown on the display. 0 = nothing shown.
   IntColumn get displayedRound => integer().withDefault(const Constant(0))();
 }
 
-// Audit Table
+// ── 5. audit_log ─────────────────────────────────────────────────────────────
+// Stores database audit information.
 class AuditLog extends Table {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get auditedTable => text()();
-  TextColumn get operation => text()(); // INSERT, UPDATE, DELETE
-  TextColumn get recordData => text()(); // JSON string of the record
-  DateTimeColumn get timestamp => dateTime()();
+  TextColumn get operation => text()();
+  TextColumn get recordData => text()();
+  IntColumn get timestamp => integer().withDefault(const Constant(0))();
 }
 
-@DriftDatabase(tables: [ControlUnitResults, AppState, AuditLog])
+// ─────────────────────────────────────────────────────────────────────────────
+
+@DriftDatabase(
+  tables: [ControlUnits, CuCandidateResults, CandidateCumulative, AppState, AuditLog],
+)
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onUpgrade: (m, from, to) async {
-      if (from < 2) {
-        // v1 -> v2: Add AppState table; recreate control_unit_results.
+      // Full drop-and-recreate for any old schema version.
+      if (from < 4) {
         await customStatement('DROP TABLE IF EXISTS control_unit_results');
-        await m.createTable(controlUnitResults);
+        await customStatement('DROP TABLE IF EXISTS cu_candidate_results');
+        await customStatement('DROP TABLE IF EXISTS candidate_cumulative');
+        await customStatement('DROP TABLE IF EXISTS control_units');
+        await customStatement('DROP TABLE IF EXISTS app_state');
+        await customStatement('DROP TABLE IF EXISTS audit_log');
+
+        await m.createTable(controlUnits);
+        await m.createTable(cuCandidateResults);
+        await m.createTable(candidateCumulative);
         await m.createTable(appState);
-      }
-      if (from < 3) {
-        // v2 -> v3: Add receivedTimestamp column to control_unit_results.
-        // Use ALTER TABLE to add the new column with a default value.
-        await customStatement(
-          'ALTER TABLE control_unit_results '
-          'ADD COLUMN received_timestamp INTEGER NOT NULL DEFAULT (strftime(\'%s\',\'now\') * 1000)',
-        );
+        await m.createTable(auditLog);
       }
     },
     beforeOpen: (details) async {
@@ -74,9 +107,12 @@ class AppDatabase extends _$AppDatabase {
     },
   );
 
-  // ── App State helpers ─────────────────────────────────────────────────────
+  // ── Helpers ───────────────────────────────────────────────────────────────
 
-  /// Returns the single AppState row, creating it if it doesn't exist.
+  static int _nowMs() => DateTime.now().millisecondsSinceEpoch;
+
+  // ── App State helpers ──────────────────────────────────────────────────────
+
   Future<AppStateData> getOrCreateAppState() async {
     final rows = await select(appState).get();
     if (rows.isNotEmpty) return rows.first;
@@ -86,147 +122,261 @@ class AppDatabase extends _$AppDatabase {
     return (await (select(appState)..where((t) => t.id.equals(newId))).getSingle());
   }
 
-  /// Update persistent round display state fields.
   Future<void> updateAppState({int? pendingRound, int? displayedRound}) async {
     final state = await getOrCreateAppState();
     await (update(appState)..where((t) => t.id.equals(state.id))).write(
       AppStateCompanion(
-        pendingRound: pendingRound != null ? Value(pendingRound) : const Value.absent(),
-        displayedRound: displayedRound != null ? Value(displayedRound) : const Value.absent(),
+        pendingRound:
+            pendingRound != null ? Value(pendingRound) : const Value.absent(),
+        displayedRound:
+            displayedRound != null ? Value(displayedRound) : const Value.absent(),
       ),
     );
   }
 
-  // ── Upsert control unit result (prevents duplicates) ─────────────────────
+  // ── Control Unit helpers ───────────────────────────────────────────────────
 
-  /// Insert or update a candidate result row for a given CU, round, candidate.
-  /// [receivedAt] is the wall-clock time the CU line was received; used for
-  /// replay timing. Defaults to DateTime.now().
+  /// Get or create a control_unit row by IP. Returns the row id.
+  Future<int> getOrCreateControlUnit(String cuIp, {int port = 0}) async {
+    final existing = await (select(controlUnits)
+          ..where((t) => t.controlUnitIp.equals(cuIp)))
+        .getSingleOrNull();
+    if (existing != null) {
+      await (update(controlUnits)..where((t) => t.id.equals(existing.id)))
+          .write(ControlUnitsCompanion(
+        isConnected: const Value(1),
+        lastConnectedTimestamp: Value(_nowMs()),
+        controlUnitPort: port > 0 ? Value(port) : const Value.absent(),
+      ));
+      return existing.id;
+    }
+    return await into(controlUnits).insert(ControlUnitsCompanion(
+      controlUnitIp: Value(cuIp),
+      controlUnitPort: Value(port),
+      isConnected: const Value(1),
+      lastConnectedTimestamp: Value(_nowMs()),
+    ));
+  }
+
+  Future<void> markControlUnitDisconnected(String cuIp) async {
+    await (update(controlUnits)
+          ..where((t) => t.controlUnitIp.equals(cuIp)))
+        .write(const ControlUnitsCompanion(isConnected: Value(0)));
+  }
+
+  // ── Core upsert: CU result + cumulative (atomic) ──────────────────────────
+
+  /// Insert or update a candidate result for a given CU.
+  /// Computes delta between old and new vote count and adjusts
+  /// candidate_cumulative accordingly — all inside a single transaction.
   Future<void> upsertControlUnitResult({
     required String controlUnitIp,
-    required int roundNumber,
     required String candidateName,
     required int voteCount,
     DateTime? receivedAt,
   }) async {
     final now = receivedAt ?? DateTime.now();
-    await into(controlUnitResults).insertOnConflictUpdate(
-      ControlUnitResultsCompanion.insert(
-        controlUnitIp: controlUnitIp,
-        roundNumber: roundNumber,
-        candidateName: candidateName,
-        voteCount: voteCount,
-        timestamp: now,
-        receivedTimestamp: Value(now),
+    final nowMs = now.millisecondsSinceEpoch;
+
+    await transaction(() async {
+      // 1. Ensure the CU row exists.
+      final cuId = await getOrCreateControlUnit(controlUnitIp);
+
+      // 2. Read existing result to compute delta.
+      final existing = await (select(cuCandidateResults)
+            ..where((t) =>
+                t.controlUnitId.equals(cuId) &
+                t.candidateName.equals(candidateName)))
+          .getSingleOrNull();
+
+      final oldVote = existing?.voteCount ?? 0;
+      final delta = voteCount - oldVote;
+
+      // 3. Upsert the cu_candidate_results row.
+      await into(cuCandidateResults).insertOnConflictUpdate(
+        CuCandidateResultsCompanion.insert(
+          controlUnitId: cuId,
+          candidateName: candidateName,
+          voteCount: Value(voteCount),
+          receivedTimestamp: Value(nowMs),
+        ),
+      );
+
+      // 4. Update candidate_cumulative by delta.
+      if (delta != 0) {
+        final cumRow = await (select(candidateCumulative)
+              ..where((t) => t.candidateName.equals(candidateName)))
+            .getSingleOrNull();
+
+        if (cumRow == null) {
+          await into(candidateCumulative).insert(CandidateCumulativeCompanion(
+            candidateName: Value(candidateName),
+            cumulativeVotes: Value(voteCount.clamp(0, 999999999)),
+            updatedTimestamp: Value(nowMs),
+          ));
+        } else {
+          final newCumulative =
+              (cumRow.cumulativeVotes + delta).clamp(0, 999999999).toInt();
+          await (update(candidateCumulative)
+                ..where((t) => t.candidateName.equals(candidateName)))
+              .write(CandidateCumulativeCompanion(
+            cumulativeVotes: Value(newCumulative),
+            updatedTimestamp: Value(nowMs),
+          ));
+        }
+      }
+
+      // 5. Recalculate & update CU totals.
+      await _recalcControlUnitTotals(cuId);
+
+      // 6. Audit log.
+      await into(auditLog).insert(AuditLogCompanion(
+        auditedTable: const Value('cu_candidate_results'),
+        operation: Value(existing == null ? 'INSERT' : 'UPDATE'),
+        recordData: Value(jsonEncode({
+          'cu_ip': controlUnitIp,
+          'candidate': candidateName,
+          'old_vote': oldVote,
+          'new_vote': voteCount,
+          'delta': delta,
+        })),
+        timestamp: Value(nowMs),
+      ));
+    });
+  }
+
+  Future<void> _recalcControlUnitTotals(int cuId) async {
+    final rows = await (select(cuCandidateResults)
+          ..where((t) => t.controlUnitId.equals(cuId)))
+        .get();
+    final totalCandidates = rows.length;
+    final totalVotes = rows.fold<int>(0, (sum, r) => sum + r.voteCount);
+    await (update(controlUnits)..where((t) => t.id.equals(cuId))).write(
+      ControlUnitsCompanion(
+        totalCandidates: Value(totalCandidates),
+        totalPolledVotes: Value(totalVotes),
       ),
     );
   }
 
-  /// Delete all results for a given CU + round number.
-  /// Used when a CU reconnects to override its previous data for that round.
-  Future<void> deleteResultsForCuAndRound({
-    required String controlUnitIp,
-    required int roundNumber,
-  }) async {
-    await (delete(controlUnitResults)
-      ..where((t) =>
-          t.controlUnitIp.equals(controlUnitIp) &
-          t.roundNumber.equals(roundNumber)))
-      .go();
-  }
+  // ── Query: results for a CU ordered by receivedTimestamp ─────────────────
 
-  // ── Query: results for a specific round ──────────────────────────────────
-
-  Future<List<ControlUnitResult>> getResultsForRound(int roundNumber) async {
-    return (select(controlUnitResults)
-      ..where((t) => t.roundNumber.equals(roundNumber))
-      ..orderBy([(t) => OrderingTerm.asc(t.candidateName)]))
+  Future<List<CuCandidateResult>> getLatestResultsOrderedByReceived(
+      String cuIp) async {
+    final cu = await (select(controlUnits)
+          ..where((t) => t.controlUnitIp.equals(cuIp)))
+        .getSingleOrNull();
+    if (cu == null) return [];
+    return (select(cuCandidateResults)
+          ..where((t) => t.controlUnitId.equals(cu.id))
+          ..orderBy([(t) => OrderingTerm.asc(t.receivedTimestamp)]))
         .get();
   }
 
-  /// Returns results for a round ordered by [receivedTimestamp] ascending.
-  /// Used by the display engine to replay results in arrival order.
-  Future<List<ControlUnitResult>> getResultsForRoundOrderedByReceived(
-      int roundNumber) async {
-    return (select(controlUnitResults)
-      ..where((t) => t.roundNumber.equals(roundNumber))
-      ..orderBy([(t) => OrderingTerm.asc(t.receivedTimestamp)]))
-        .get();
+  // ── Query: cumulative results ──────────────────────────────────────────────
+
+  Future<Map<String, int>> getCumulativeResults() async {
+    final rows = await select(candidateCumulative).get();
+    return {for (final r in rows) r.candidateName: r.cumulativeVotes};
   }
 
-  // ── Query: cumulative candidate votes up to and including maxRound ────────
-
-  Future<Map<String, int>> getCumulativeResults(int maxRound) async {
-    if (maxRound <= 0) return {};
-    final query = selectOnly(controlUnitResults)
-      ..addColumns([controlUnitResults.candidateName, controlUnitResults.voteCount.sum()])
-      ..where(controlUnitResults.roundNumber.isSmallerOrEqualValue(maxRound))
-      ..groupBy([controlUnitResults.candidateName]);
-
-    final rows = await query.get();
-    final result = <String, int>{};
-    for (final row in rows) {
-      final name = row.read(controlUnitResults.candidateName);
-      final votes = row.read(controlUnitResults.voteCount.sum()) ?? 0;
-      if (name != null) result[name] = votes;
-    }
-    return result;
-  }
-
-  // ── Query: highest round number stored ───────────────────────────────────
+  // ── Query: highest stored round (via app_state) ───────────────────────────
 
   Future<int> getHighestStoredRound() async {
-    final query = selectOnly(controlUnitResults)
-      ..addColumns([controlUnitResults.roundNumber.max()]);
-    final row = await query.getSingleOrNull();
-    return row?.read(controlUnitResults.roundNumber.max()) ?? 0;
+    final state = await getOrCreateAppState();
+    return state.pendingRound;
   }
 
-  // ── Export ───────────────────────────────────────────────────────────────
+  // ── Clear results for a CU (reconnect override) ───────────────────────────
 
-  Future<List<ExportDataRow>> getAllDataForExport() async {
-    final allResults = await (select(controlUnitResults)
-      ..orderBy([
-        (t) => OrderingTerm(expression: t.roundNumber),
-        (t) => OrderingTerm(expression: t.controlUnitIp),
-        (t) => OrderingTerm(expression: t.candidateName),
-      ]))
-      .get();
-
-    return allResults.map((result) {
-      return ExportDataRow(
-        id: result.id,
-        controlUnitIp: result.controlUnitIp,
-        roundNumber: result.roundNumber,
-        candidateName: result.candidateName,
-        voteCount: result.voteCount,
-        timestamp: result.timestamp,
-      );
-    }).toList();
-  }
-
-  // ── Hard reset ───────────────────────────────────────────────────────────
-
-  /// Wipe all counting data and reset app state to initial values.
-  Future<void> hardReset() async {
+  Future<void> clearResultsForCu(String cuIp) async {
     await transaction(() async {
-      await delete(controlUnitResults).go();
-      await delete(appState).go();
-      // Insert a fresh state row
-      await into(appState).insert(
-        const AppStateCompanion(pendingRound: Value(0), displayedRound: Value(0)),
-      );
-      await into(auditLog).insert(
-        AuditLogCompanion(
-          auditedTable: const Value('all'),
-          operation: const Value('HARD_RESET'),
-          recordData: const Value('Hard reset performed'),
-          timestamp: Value(DateTime.now()),
+      final cu = await (select(controlUnits)
+            ..where((t) => t.controlUnitIp.equals(cuIp)))
+          .getSingleOrNull();
+      if (cu == null) return;
+
+      final existing = await (select(cuCandidateResults)
+            ..where((t) => t.controlUnitId.equals(cu.id)))
+          .get();
+
+      for (final r in existing) {
+        final cumRow = await (select(candidateCumulative)
+              ..where((t) => t.candidateName.equals(r.candidateName)))
+            .getSingleOrNull();
+        if (cumRow != null) {
+          final newCum =
+              (cumRow.cumulativeVotes - r.voteCount).clamp(0, 999999999).toInt();
+          await (update(candidateCumulative)
+                ..where((t) => t.candidateName.equals(r.candidateName)))
+              .write(CandidateCumulativeCompanion(
+            cumulativeVotes: Value(newCum),
+            updatedTimestamp: Value(_nowMs()),
+          ));
+        }
+      }
+
+      await (delete(cuCandidateResults)
+            ..where((t) => t.controlUnitId.equals(cu.id)))
+          .go();
+
+      await (update(controlUnits)..where((t) => t.id.equals(cu.id))).write(
+        const ControlUnitsCompanion(
+          totalCandidates: Value(0),
+          totalPolledVotes: Value(0),
         ),
       );
     });
   }
+
+  // ── Export ────────────────────────────────────────────────────────────────
+
+  Future<List<ExportDataRow>> getAllDataForExport() async {
+    final cus = await select(controlUnits).get();
+    final List<ExportDataRow> result = [];
+    for (final cu in cus) {
+      final rows = await (select(cuCandidateResults)
+            ..where((t) => t.controlUnitId.equals(cu.id))
+            ..orderBy([(t) => OrderingTerm.asc(t.candidateName)]))
+          .get();
+      for (final r in rows) {
+        result.add(ExportDataRow(
+          id: r.id,
+          controlUnitIp: cu.controlUnitIp,
+          candidateName: r.candidateName,
+          voteCount: r.voteCount,
+          receivedTimestamp:
+              DateTime.fromMillisecondsSinceEpoch(r.receivedTimestamp),
+        ));
+      }
+    }
+    return result;
+  }
+
+  // ── Hard reset ────────────────────────────────────────────────────────────
+
+  Future<void> hardReset() async {
+    await transaction(() async {
+      await delete(cuCandidateResults).go();
+      await delete(candidateCumulative).go();
+      await delete(controlUnits).go();
+      await delete(appState).go();
+      await delete(auditLog).go();
+
+      await into(appState).insert(
+        const AppStateCompanion(pendingRound: Value(0), displayedRound: Value(0)),
+      );
+      await into(auditLog).insert(AuditLogCompanion(
+        auditedTable: const Value('all'),
+        operation: const Value('HARD_RESET'),
+        recordData: const Value('Hard reset performed'),
+        timestamp: Value(_nowMs()),
+      ));
+    });
+  }
 }
+
+// ── DB connection ─────────────────────────────────────────────────────────────
 
 LazyDatabase _openConnection() {
   return LazyDatabase(() async {
@@ -236,21 +386,20 @@ LazyDatabase _openConnection() {
   });
 }
 
-// Helper class for export
+// ── Export helper class ───────────────────────────────────────────────────────
+
 class ExportDataRow {
   final int id;
   final String controlUnitIp;
-  final int roundNumber;
   final String candidateName;
   final int voteCount;
-  final DateTime timestamp;
+  final DateTime receivedTimestamp;
 
   ExportDataRow({
     required this.id,
     required this.controlUnitIp,
-    required this.roundNumber,
     required this.candidateName,
     required this.voteCount,
-    required this.timestamp,
+    required this.receivedTimestamp,
   });
 }
