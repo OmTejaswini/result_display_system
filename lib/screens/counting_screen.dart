@@ -37,7 +37,7 @@ class _CountingScreenState extends State<CountingScreen> {
   String? _cuIp;
   bool _cuConnected = false;
 
-  // ── Round state ───────────────────────────────────────────────────────────
+  // ── Round state (kept for DB/protocol compatibility) ────────────────────
   int _pendingRound = 0;
   int _displayedRound = 0;
   int _receivingRound = 0;
@@ -47,17 +47,16 @@ class _CountingScreenState extends State<CountingScreen> {
   // CU reconnect tracking: cuSerialId -> whether it is currently receiving
   final Map<String, bool> _cuReceiving = {};
 
-  // ── Animated display state ────────────────────────────────────────────────
+  // ── Display state ─────────────────────────────────────────────────────────
+  // _displayingCuId: the CU whose data is currently ON SCREEN (1-lag behind receiving).
+  String? _displayingCuId;
+
   final List<_CandidateEntry> _shownEntries = [];
   Map<String, int> _cumulativeData = {};
   Map<String, int> _currentRoundDisplayed = {};
   List<String> _candidateNames = [];
   bool _isPlayingQueue = false;
   Timer? _displayTimer;
-
-  // ── Currently displayed candidate (right panel big view) ──────────────────
-  String? _currentCandidateName;
-  int _currentCandidateVotes = 0;
 
   // ── Auto-scroll ───────────────────────────────────────────────────────────
   int _candidateScrollIndex = 0;
@@ -367,21 +366,22 @@ class _CountingScreenState extends State<CountingScreen> {
     // ============================================================
     // NORMAL START
     //
-    // A round has already been received and stored.
-    // Display that round now.
+    // CU data has already been received and stored.
+    // Display that CU's data now.
     // ============================================================
     if (_pendingRound > _displayedRound) {
       final newDisplayed = _displayedRound + 1;
+      // Capture the current receiving CU id as the displaying CU id.
+      final displayingId = _cuId;
 
       setState(() {
         _displayedRound = newDisplayed;
         _startPressed = true;
         _initialStartPressed = false;
+        _displayingCuId = displayingId;
 
         _shownEntries.clear();
         _currentRoundDisplayed.clear();
-        _currentCandidateName = null;
-        _currentCandidateVotes = 0;
       });
 
       try {
@@ -392,21 +392,17 @@ class _CountingScreenState extends State<CountingScreen> {
 
       await _startAnimatedDisplay(newDisplayed);
 
-      // ============================================================
-      // IMPORTANT:
-      // After displaying Round N, trigger Round N+1.
-      // Round N+1 will remain hidden until the next START.
-      // ============================================================
+      // After displaying this CU's data, trigger next CU data fetch.
       try {
         _cuSocket!.write('TEXT\n');
         await _cuSocket!.flush();
 
         debugPrint(
-          '[CS] Round $newDisplayed displayed. '
-          'TEXT sent for next round.',
+          '[CS] CU data displayed (round $newDisplayed). '
+          'TEXT sent for next CU.',
         );
       } catch (e) {
-        debugPrint('[CS] Failed to send TEXT for next round: $e');
+        debugPrint('[CS] Failed to send TEXT for next CU: $e');
         await _disconnectFromCu();
       }
     }
@@ -426,7 +422,7 @@ class _CountingScreenState extends State<CountingScreen> {
     try {
       results = await _database.getLatestResultsOrderedByReceived(cuIp);
     } catch (e) {
-      debugPrint('❌ Failed to load round data: $e');
+      debugPrint('❌ Failed to load CU data: $e');
       return;
     }
 
@@ -448,100 +444,30 @@ class _CountingScreenState extends State<CountingScreen> {
       cumulativeFromDb = await _database.getCumulativeResults();
     } catch (_) {}
 
-    // Build a "pre-this-round" cumulative base for the animation:
-    // cumulative[candidate] - voteCount[candidate] for each entry.
-    final Map<String, int> cumulativeBase = {};
-    for (final e in entries) {
-      cumulativeBase[e.name] =
-          ((cumulativeFromDb[e.name] ?? 0) - e.votes).clamp(0, 999999999);
-    }
-    // Also include any candidates in cumulative not in this batch.
-    for (final k in cumulativeFromDb.keys) {
-      cumulativeBase.putIfAbsent(k, () => cumulativeFromDb[k]!);
-    }
-
     if (!mounted) return;
+
+    // Build the current round displayed map for internal use.
+    final Map<String, int> newRoundDisplayed = {};
+    for (final e in entries) {
+      newRoundDisplayed[e.name] = e.votes;
+    }
+
+    final allNames = <String>{
+      ...cumulativeFromDb.keys,
+      ...entries.map((e) => e.name),
+    };
+
+    // Show ALL candidates from the displaying CU at once.
     setState(() {
       _shownEntries.clear();
-      _currentRoundDisplayed.clear();
-      _currentCandidateName = null;
-      _currentCandidateVotes = 0;
-      _cumulativeData = Map.from(cumulativeBase);
-      final allNames = <String>{
-        ...cumulativeBase.keys,
-        ...entries.map((e) => e.name),
-      };
+      _shownEntries.addAll(entries);
+      _currentRoundDisplayed = newRoundDisplayed;
+      _cumulativeData = Map.from(cumulativeFromDb);
       _candidateNames = allNames.toList()..sort();
-    });
-
-    _playNextEntry(entries, 0, cumulativeBase);
-  }
-
-  void _playNextEntry(
-    List<_CandidateEntry> entries,
-    int index,
-    Map<String, int> base,
-  ) {
-    if (!mounted || index >= entries.length) {
-      setState(() => _isPlayingQueue = false);
-      return;
-    }
-    _isPlayingQueue = true;
-
-    // Delay = real inter-candidate gap from stored receivedTimestamp.
-    // For the first entry: show immediately.
-    int delayMs = 0;
-    if (index > 0) {
-      final gap = entries[index].receivedAt
-          .difference(entries[index - 1].receivedAt)
-          .inMilliseconds;
-      delayMs = gap >= AppConfig.minRealGapThresholdMs
-          ? gap
-          : AppConfig.minCandidateDisplayDelayMs;
-    }
-
-    _displayTimer = Timer(Duration(milliseconds: delayMs), () {
-      if (!mounted) return;
-      final entry = entries[index];
-      setState(() {
-        // 1) Track all shown entries and current round map (left panel).
-        _shownEntries.add(entry);
-        _currentRoundDisplayed[entry.name] = entry.votes;
-        // 2) Update cumulative simultaneously (base + this candidate's votes).
-        _cumulativeData[entry.name] = (base[entry.name] ?? 0) + entry.votes;
-        if (!_candidateNames.contains(entry.name)) {
-          _candidateNames = [..._candidateNames, entry.name]..sort();
-        }
-        // 3) Set the current big-view candidate for the right panel.
-        _currentCandidateName = entry.name;
-        _currentCandidateVotes = entry.votes;
-      });
-      _playNextEntry(entries, index + 1, base);
-    });
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Next Round button
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  void _handleNextRound() {
-    _displayTimer?.cancel();
-
-    setState(() {
-      _startPressed = false;
-      _initialStartPressed = false;
-
-      _shownEntries.clear();
-      _currentRoundDisplayed.clear();
       _isPlayingQueue = false;
-      _currentCandidateName = null;
-      _currentCandidateVotes = 0;
-
-      // Clear current-round display.
-      _cumulativeData = {};
-      _candidateNames = [];
     });
   }
+
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Cumulative-only refresh (used on startup when session restores)
@@ -619,14 +545,14 @@ class _CountingScreenState extends State<CountingScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    _buildBulletPoint('Delete all stored round data'),
+                    _buildBulletPoint('Delete all stored control unit data'),
                     const SizedBox(height: 4),
                     _buildBulletPoint(
-                      'Reset displayed and pending rounds to zero',
+                      'Reset displayed and pending counts to zero',
                     ),
                     const SizedBox(height: 4),
                     _buildBulletPoint(
-                      'Allow fresh counting to begin from Round 1',
+                      'Allow fresh counting to begin from the first CU',
                     ),
                   ],
                 ),
@@ -703,13 +629,12 @@ class _CountingScreenState extends State<CountingScreen> {
         _candidateNames = [];
         _cuId = null;
         _cuIp = null;
+        _displayingCuId = null;
         _cuConnected = false;
         _lastDataReceivedTime = null;
         _candidateScrollIndex = 0;
         _startPressed = false;
         _isPlayingQueue = false;
-        _currentCandidateName = null;
-        _currentCandidateVotes = 0;
         _cuReceiving.clear();
       });
       _receiveBuffer = '';
@@ -717,7 +642,7 @@ class _CountingScreenState extends State<CountingScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text(
-              'Hard reset complete. Ready for Round 1.',
+              'Hard reset complete. Ready for first CU.',
               style: TextStyle(fontWeight: FontWeight.w600),
             ),
             backgroundColor: _success,
@@ -816,13 +741,7 @@ class _CountingScreenState extends State<CountingScreen> {
       }
 
       List<List<dynamic>> csvData = [
-        [
-          'ID',
-          'Control Unit',
-          'Candidate Name',
-          'Vote Count',
-          'Received At',
-        ],
+        ['ID', 'Control Unit', 'Candidate Name', 'Vote Count', 'Received At'],
       ];
       for (final row in allData) {
         csvData.add([
@@ -1175,7 +1094,6 @@ class _CountingScreenState extends State<CountingScreen> {
 
   Widget _buildHeaderPanel() {
     final int totalVotes = _cumulativeData.values.fold(0, (a, b) => a + b);
-    final roundVotes = _currentRoundDisplayed.values.fold(0, (a, b) => a + b);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
@@ -1256,35 +1174,20 @@ class _CountingScreenState extends State<CountingScreen> {
           const SizedBox(width: 16),
           _buildLabeledValue('PC No.', _pcNumber),
           const Spacer(),
-          if (_cuId != null) ...[
-            _buildStatChip('CU', _cuId!),
+          // Show the DISPLAYING CU id (one lag behind the receiving CU)
+          if (_displayingCuId != null) ...[
+            _buildStatChip('CU', _displayingCuId!),
             const SizedBox(width: 8),
           ],
           _buildStatChip(
-            'Received',
-            _pendingRound > 0 ? 'R$_pendingRound' : '0',
-          ),
-          const SizedBox(width: 8),
-          _buildStatChip(
             'Displaying',
-            _displayedRound > 0 ? 'R$_displayedRound' : '0',
+            _displayedRound > 0 ? '$_displayedRound' : '0',
           ),
-          const SizedBox(width: 8),
-          _buildStatChip('Rnd', _displayedRound > 0 ? '$roundVotes' : '0'),
           const SizedBox(width: 8),
           _buildStatChip('Cumul.', '$totalVotes'),
           const SizedBox(width: 16),
           Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
           const SizedBox(width: 12),
-          // "Next Round" button — clears current round data & resets START button
-          if (_startPressed || _displayedRound > 0) ...[
-            _buildActionButton(
-              'Next Round',
-              Icons.skip_next_rounded,
-              _handleNextRound,
-            ),
-            const SizedBox(width: 8),
-          ],
           _buildActionButton(
             'Hard Reset',
             Icons.restart_alt_rounded,
@@ -1501,7 +1404,7 @@ class _CountingScreenState extends State<CountingScreen> {
                     letterSpacing: 0.2,
                   ),
                 ),
-                if (_displayedRound > 0) ...[
+                if (_displayingCuId != null) ...[
                   const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -1513,7 +1416,7 @@ class _CountingScreenState extends State<CountingScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      'Rounds 1\u2013$_displayedRound',
+                      'CU: $_displayingCuId',
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -1525,7 +1428,7 @@ class _CountingScreenState extends State<CountingScreen> {
               ],
             ),
           ),
-          // Column headers: # | Candidate | Round Votes | Cumulative
+          // Column headers: # | Candidate | Cumulative
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             decoration: const BoxDecoration(
@@ -1553,18 +1456,6 @@ class _CountingScreenState extends State<CountingScreen> {
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
                       color: _primary.withOpacity(0.9),
-                    ),
-                  ),
-                ),
-                Expanded(
-                  flex: 2,
-                  child: Text(
-                    'Round Votes',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: _primary.withOpacity(0.7),
                     ),
                   ),
                 ),
@@ -1602,7 +1493,6 @@ class _CountingScreenState extends State<CountingScreen> {
                       final name = visible[idx];
                       return _buildCumulativeRow(
                         name,
-                        _currentRoundDisplayed[name] ?? 0,
                         _cumulativeData[name] ?? 0,
                         start + idx + 1,
                         idx,
@@ -1617,7 +1507,6 @@ class _CountingScreenState extends State<CountingScreen> {
 
   Widget _buildCumulativeRow(
     String name,
-    int roundVotes,
     int cumVotes,
     int displayIndex,
     int index,
@@ -1652,19 +1541,6 @@ class _CountingScreenState extends State<CountingScreen> {
                 color: _textPrimary,
               ),
               overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Center(
-              child: Text(
-                '$roundVotes',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                  color: roundVotes > 0 ? _primaryLight : _textMuted,
-                ),
-              ),
             ),
           ),
           Expanded(
@@ -1740,8 +1616,8 @@ class _CountingScreenState extends State<CountingScreen> {
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
-                    _cuId != null
-                        ? 'Control Unit: $_cuId'
+                    _displayingCuId != null
+                        ? 'Control Unit: $_displayingCuId'
                         : 'Control Unit: Waiting...',
                     style: TextStyle(
                       fontSize: 14,
@@ -1752,27 +1628,6 @@ class _CountingScreenState extends State<CountingScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                if (_displayedRound > 0)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _cuConnected
-                          ? _white.withOpacity(0.15)
-                          : _primary.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      'Round $_displayedRound',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: _cuConnected ? _white : _primary,
-                      ),
-                    ),
-                  ),
                 const SizedBox(width: 8),
                 Container(
                   width: 8,
@@ -1794,17 +1649,17 @@ class _CountingScreenState extends State<CountingScreen> {
               ],
             ),
           ),
-          // Body: either START state or big current-candidate view
+          // Body: either START state or candidate list
           Expanded(
             child: _pendingRound > _displayedRound
                 ? _buildStartButtonState()
                 : _startPressed
-                ? _currentCandidateName == null
+                ? _shownEntries.isEmpty
                       ? _buildEmptyState(
-                          'Loading...',
+                          'Please wait for at least one CU to finish for displaying the data',
                           Icons.hourglass_top_rounded,
                         )
-                      : _buildCurrentCandidateBigView()
+                      : _buildCuCandidateList()
                 : _buildStartButtonState(),
           ),
         ],
@@ -1820,13 +1675,13 @@ class _CountingScreenState extends State<CountingScreen> {
         _pendingRound == 0 && _displayedRound == 0 && !_initialStartPressed;
 
     // ------------------------------------------------------------
-    // State 2: A round has been received and is waiting
+    // State 2: CU data has been received and is waiting
     // for the operator to press START.
     // ------------------------------------------------------------
     final bool roundWaiting = _pendingRound > _displayedRound;
 
     // ------------------------------------------------------------
-    // State 3: Initial TEXT has been sent and Round 1
+    // State 3: Initial TEXT has been sent and first CU data
     // is currently being received.
     // ------------------------------------------------------------
     final bool receivingFirstRound = _initialStartPressed && _pendingRound == 0;
@@ -1849,12 +1704,12 @@ class _CountingScreenState extends State<CountingScreen> {
 
           Text(
             firstStart
-                ? 'Ready to begin counting.\nPress START to receive Round 1.'
+                ? 'Ready to begin counting.\nPress START to receive first CU data.'
                 : receivingFirstRound
-                ? 'Receiving Round 1...\nPlease wait.'
+                ? 'Receiving CU data...\nPlease wait.'
                 : roundWaiting
-                ? 'Round $_pendingRound received.\nPress START to display results.'
-                : 'Ready for next round.\nPress START to continue.',
+                ? 'CU data received.\nPress START to display results.'
+                : 'Ready for next CU.\nPress START to continue.',
             textAlign: TextAlign.center,
             style: const TextStyle(
               fontSize: 14,
@@ -1865,12 +1720,6 @@ class _CountingScreenState extends State<CountingScreen> {
 
           const SizedBox(height: 32),
 
-          // --------------------------------------------------------
-          // SHOW START:
-          //
-          // 1. Initial START
-          // 2. Any received-but-not-displayed round
-          // --------------------------------------------------------
           if (firstStart || roundWaiting)
             Material(
               color: Colors.transparent,
@@ -1921,119 +1770,133 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  // ── Right panel: big current candidate view ──────────────────────────────
-
-  Widget _buildCurrentCandidateBigView() {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final w = constraints.maxWidth;
-        final h = constraints.maxHeight;
-        // Responsive font sizes based on available space.
-        final nameFontSize = (w * 0.09).clamp(22.0, 56.0);
-        final votesFontSize = (w * 0.18).clamp(48.0, 120.0);
-        final labelFontSize = (w * 0.04).clamp(12.0, 22.0);
-
-        return Container(
+  /// Builds the list of all candidates from the currently displaying CU,
+  /// shown all at once in the order they were received.
+  Widget _buildCuCandidateList() {
+    return Column(
+      children: [
+        // Sub-header column labels
+        Container(
           width: double.infinity,
-          height: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFFF5F6FF), Color(0xFFEEEFF9)],
-            ),
+            color: _headerLight,
+            border: Border(bottom: BorderSide(color: _border, width: 1)),
           ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+          child: Row(
             children: [
-              // Round label
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
-                decoration: BoxDecoration(
-                  color: _primary.withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: _primary.withOpacity(0.2)),
-                ),
+              SizedBox(
+                width: 28,
                 child: Text(
-                  _displayedRound > 0 ? 'Round $_displayedRound' : 'Current',
+                  '#',
                   style: TextStyle(
-                    fontSize: labelFontSize,
+                    fontSize: 11,
                     fontWeight: FontWeight.w700,
                     color: _primary.withOpacity(0.7),
-                    letterSpacing: 0.8,
                   ),
                 ),
               ),
-              SizedBox(height: h * 0.05),
-              // Candidate name
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: w * 0.05),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    _currentCandidateName ?? '',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: nameFontSize,
-                      fontWeight: FontWeight.w900,
-                      color: _textPrimary,
-                      letterSpacing: -0.5,
-                    ),
-                  ),
-                ),
-              ),
-              SizedBox(height: h * 0.03),
-              // Divider
-              Container(
-                width: w * 0.5,
-                height: 3,
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [_primary, _primaryLight],
-                  ),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              SizedBox(height: h * 0.04),
-              // Votes label
-              Text(
-                'VOTES',
-                style: TextStyle(
-                  fontSize: labelFontSize,
-                  fontWeight: FontWeight.w700,
-                  color: _textMuted,
-                  letterSpacing: 3,
-                ),
-              ),
-              SizedBox(height: h * 0.01),
-              // Votes count — BIG
-              FittedBox(
-                fit: BoxFit.scaleDown,
+              Expanded(
+                flex: 3,
                 child: Text(
-                  '$_currentCandidateVotes',
+                  'Candidate',
                   style: TextStyle(
-                    fontSize: votesFontSize,
-                    fontWeight: FontWeight.w900,
-                    color: _primary,
-                    letterSpacing: -2,
-                    height: 1.0,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: _primary.withOpacity(0.9),
                   ),
                 ),
               ),
-              SizedBox(height: h * 0.06),
-              // Progress indicator: X of N candidates shown
-              Text(
-                '${_shownEntries.length} of ${_shownEntries.length + (_isPlayingQueue ? 1 : 0)} candidates revealed',
-                style: TextStyle(
-                  fontSize: labelFontSize * 0.85,
-                  color: _textMuted.withOpacity(0.6),
-                  fontWeight: FontWeight.w500,
+              Expanded(
+                flex: 2,
+                child: Text(
+                  'Votes (This CU)',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: _primary.withOpacity(0.7),
+                  ),
                 ),
               ),
             ],
           ),
-        );
-      },
+        ),
+        // Candidate rows — all shown at once in received order
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+            itemCount: _shownEntries.length,
+            itemBuilder: (context, idx) {
+              final entry = _shownEntries[idx];
+              return _buildCuCandidateRow(entry, idx);
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCuCandidateRow(_CandidateEntry entry, int index) {
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: index.isEven ? _bgCardAlt.withOpacity(0.6) : Colors.transparent,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 28,
+            child: Text(
+              '${index + 1}.',
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: _textMuted,
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Text(
+              entry.name,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: _textPrimary,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: Center(
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: _primaryLight.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: _primaryLight.withOpacity(0.3),
+                  ),
+                ),
+                child: Text(
+                  '${entry.votes}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w900,
+                    color: _primary,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
