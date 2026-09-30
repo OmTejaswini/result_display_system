@@ -193,13 +193,23 @@ class AppDatabase extends _$AppDatabase {
       final delta = voteCount - oldVote;
 
       // 3. Upsert the cu_candidate_results row.
-      await into(cuCandidateResults).insertOnConflictUpdate(
-        CuCandidateResultsCompanion.insert(
-          controlUnitId: cuId,
-          candidateName: candidateName,
-          voteCount: Value(voteCount),
-          receivedTimestamp: Value(nowMs),
-        ),
+      // NOTE: Drift's insertOnConflictUpdate targets ON CONFLICT("id") which is
+      // the autoincrement PK — not our composite unique key (control_unit_id,
+      // candidate_name). We use a raw SQL insert with the correct conflict target
+      // to guarantee the row is updated when the same CU+candidate already exists.
+      await customInsert(
+        'INSERT INTO cu_candidate_results '
+        '(control_unit_id, candidate_name, vote_count, received_timestamp) '
+        'VALUES (?, ?, ?, ?) '
+        'ON CONFLICT(control_unit_id, candidate_name) DO UPDATE SET '
+        'vote_count = excluded.vote_count, '
+        'received_timestamp = excluded.received_timestamp',
+        variables: [
+          Variable.withInt(cuId),
+          Variable.withString(candidateName),
+          Variable.withInt(voteCount),
+          Variable.withInt(nowMs),
+        ],
       );
 
       // 4. Update candidate_cumulative by delta.

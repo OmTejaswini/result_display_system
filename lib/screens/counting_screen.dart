@@ -44,6 +44,10 @@ class _CountingScreenState extends State<CountingScreen> {
   bool _startPressed = false;
   bool _initialStartPressed = false;
 
+  // Explicit state for the initial START -> TEXT -> CU data reception flow.
+  // While true, the UI shows that it is waiting for the current CU data.
+  bool _waitingForInitialCuData = false;
+
   // CU reconnect tracking: cuSerialId -> whether it is currently receiving
   final Map<String, bool> _cuReceiving = {};
 
@@ -53,6 +57,9 @@ class _CountingScreenState extends State<CountingScreen> {
 
   final List<_CandidateEntry> _shownEntries = [];
   Map<String, int> _cumulativeData = {};
+  // _previousCumulativeData: cumulative values BEFORE the currently displayed CU was added.
+  // Used to show the delta in the left table so operators can verify sums.
+  Map<String, int> _previousCumulativeData = {};
   Map<String, int> _currentRoundDisplayed = {};
   List<String> _candidateNames = [];
   bool _isPlayingQueue = false;
@@ -217,6 +224,7 @@ class _CountingScreenState extends State<CountingScreen> {
             // Return the UI to START state.
             _startPressed = false;
             _initialStartPressed = false;
+            _waitingForInitialCuData = false;
 
             // Do not show the newly received round yet.
             _shownEntries.clear();
@@ -238,6 +246,9 @@ class _CountingScreenState extends State<CountingScreen> {
       }
 
       _receivingRound = _pendingRound + 1;
+      // Mark the CU as having cleanly finished — a future SLNUM from the same
+      // CU will NOT be treated as a reconnect (it is a new legitimate round).
+      if (_cuId != null) _cuReceiving.remove(_cuId);
       return;
     }
 
@@ -279,15 +290,22 @@ class _CountingScreenState extends State<CountingScreen> {
     if (type == 'SLNUM') {
       if (key.isEmpty) return;
       final nextRound = _pendingRound + 1;
-      // Reconnect detection: if this CU was already receiving, its prior data
-      // will be overwritten in-place by subsequent upserts (delta logic handles
-      // the cumulative correction automatically).
+
+      // Reconnect detection: if this CU was already mid-transmission,
+      // clear its in-progress data and roll back cumulative so the new
+      // incoming data is the single source of truth.
       final wasReceiving = _cuReceiving[key] == true;
       if (wasReceiving) {
         debugPrint(
-          '[CS] CU $key reconnected for round $nextRound — upsert will override.',
+          '[CS] CU $key reconnected — clearing previous in-progress data.',
         );
+        try {
+          await _database.clearResultsForCu(key);
+        } catch (e) {
+          debugPrint('[CS] Failed to clear in-progress CU data: $e');
+        }
       }
+
       _cuReceiving[key] = true;
       _receivingRound = nextRound;
       if (mounted) {
@@ -296,7 +314,9 @@ class _CountingScreenState extends State<CountingScreen> {
           _cuIp ??= AppConfig.cuHost;
         });
       }
-      debugPrint('SLNUM: $key -> receiving round $nextRound');
+      debugPrint(
+        'SLNUM: $key -> receiving round $nextRound (reconnect: $wasReceiving)',
+      );
       return;
     }
 
@@ -337,9 +357,11 @@ class _CountingScreenState extends State<CountingScreen> {
       setState(() {
         _initialStartPressed = true;
         _startPressed = true;
+        _waitingForInitialCuData = true;
       });
 
       try {
+        // Trigger the Python/CU side to send the current CU data.
         _cuSocket!.write('TEXT\n');
         await _cuSocket!.flush();
 
@@ -354,6 +376,7 @@ class _CountingScreenState extends State<CountingScreen> {
           setState(() {
             _initialStartPressed = false;
             _startPressed = false;
+            _waitingForInitialCuData = false;
           });
         }
 
@@ -452,6 +475,19 @@ class _CountingScreenState extends State<CountingScreen> {
       newRoundDisplayed[e.name] = e.votes;
     }
 
+    // Compute previous cumulative: cumulative BEFORE this CU's votes were added.
+    // prevCumul[candidate] = currentCumul[candidate] - thisRoundVotes[candidate]
+    final Map<String, int> prevCumulative = {};
+    for (final name in cumulativeFromDb.keys) {
+      final thisRound = newRoundDisplayed[name] ?? 0;
+      prevCumulative[name] = (cumulativeFromDb[name]! - thisRound).clamp(
+        0,
+        999999999,
+      );
+    }
+    // For candidates that only appear in the previous cumulative (not this CU)
+    // prevCumul equals the current cumulative (no change from this CU).
+
     final allNames = <String>{
       ...cumulativeFromDb.keys,
       ...entries.map((e) => e.name),
@@ -463,11 +499,11 @@ class _CountingScreenState extends State<CountingScreen> {
       _shownEntries.addAll(entries);
       _currentRoundDisplayed = newRoundDisplayed;
       _cumulativeData = Map.from(cumulativeFromDb);
+      _previousCumulativeData = prevCumulative;
       _candidateNames = allNames.toList()..sort();
       _isPlayingQueue = false;
     });
   }
-
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Cumulative-only refresh (used on startup when session restores)
@@ -626,6 +662,7 @@ class _CountingScreenState extends State<CountingScreen> {
         _shownEntries.clear();
         _currentRoundDisplayed.clear();
         _cumulativeData = {};
+        _previousCumulativeData = {};
         _candidateNames = [];
         _cuId = null;
         _cuIp = null;
@@ -634,6 +671,8 @@ class _CountingScreenState extends State<CountingScreen> {
         _lastDataReceivedTime = null;
         _candidateScrollIndex = 0;
         _startPressed = false;
+        _initialStartPressed = false;
+        _waitingForInitialCuData = false;
         _isPlayingQueue = false;
         _cuReceiving.clear();
       });
@@ -1179,11 +1218,11 @@ class _CountingScreenState extends State<CountingScreen> {
             _buildStatChip('CU', _displayingCuId!),
             const SizedBox(width: 8),
           ],
-          _buildStatChip(
-            'Displaying',
-            _displayedRound > 0 ? '$_displayedRound' : '0',
-          ),
-          const SizedBox(width: 8),
+          // Show the RECEIVING CU id (the one currently sending data)
+          if (_cuId != null) ...[
+            _buildStatChip('Receiving', _cuId!),
+            const SizedBox(width: 8),
+          ],
           _buildStatChip('Cumul.', '$totalVotes'),
           const SizedBox(width: 16),
           Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
@@ -1428,7 +1467,7 @@ class _CountingScreenState extends State<CountingScreen> {
               ],
             ),
           ),
-          // Column headers: # | Candidate | Cumulative
+          // Column headers: # | Candidate | Prev Cumul. | Cumulative
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             decoration: const BoxDecoration(
@@ -1456,6 +1495,18 @@ class _CountingScreenState extends State<CountingScreen> {
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
                       color: _primary.withOpacity(0.9),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Text(
+                    'Cumulative the prev CU',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _primary.withOpacity(0.5),
                     ),
                   ),
                 ),
@@ -1493,6 +1544,7 @@ class _CountingScreenState extends State<CountingScreen> {
                       final name = visible[idx];
                       return _buildCumulativeRow(
                         name,
+                        _previousCumulativeData[name] ?? 0,
                         _cumulativeData[name] ?? 0,
                         start + idx + 1,
                         idx,
@@ -1507,6 +1559,7 @@ class _CountingScreenState extends State<CountingScreen> {
 
   Widget _buildCumulativeRow(
     String name,
+    int prevCumVotes,
     int cumVotes,
     int displayIndex,
     int index,
@@ -1543,6 +1596,22 @@ class _CountingScreenState extends State<CountingScreen> {
               overflow: TextOverflow.ellipsis,
             ),
           ),
+          // Previous cumulative (before this CU's votes were added)
+          Expanded(
+            flex: 2,
+            child: Center(
+              child: Text(
+                '$prevCumVotes',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: _textMuted,
+                ),
+              ),
+            ),
+          ),
+          // Current cumulative (after this CU's votes)
           Expanded(
             flex: 2,
             child: Center(
@@ -1672,7 +1741,10 @@ class _CountingScreenState extends State<CountingScreen> {
     // State 1: Nothing has been received yet.
     // ------------------------------------------------------------
     final bool firstStart =
-        _pendingRound == 0 && _displayedRound == 0 && !_initialStartPressed;
+        _pendingRound == 0 &&
+        _displayedRound == 0 &&
+        !_initialStartPressed &&
+        !_waitingForInitialCuData;
 
     // ------------------------------------------------------------
     // State 2: CU data has been received and is waiting
@@ -1684,7 +1756,8 @@ class _CountingScreenState extends State<CountingScreen> {
     // State 3: Initial TEXT has been sent and first CU data
     // is currently being received.
     // ------------------------------------------------------------
-    final bool receivingFirstRound = _initialStartPressed && _pendingRound == 0;
+    final bool receivingFirstRound =
+        _waitingForInitialCuData && _initialStartPressed && _pendingRound == 0;
 
     return Center(
       child: Column(
@@ -1704,9 +1777,9 @@ class _CountingScreenState extends State<CountingScreen> {
 
           Text(
             firstStart
-                ? 'Ready to begin counting.\nPress START to receive first CU data.'
+                ? 'Ready to begin counting.\nPress START to request current CU data.'
                 : receivingFirstRound
-                ? 'Receiving CU data...\nPlease wait.'
+                ? 'Waiting for current CU data...\nPlease wait for the data to be received.'
                 : roundWaiting
                 ? 'CU data received.\nPress START to display results.'
                 : 'Ready for next CU.\nPress START to continue.',
@@ -1757,7 +1830,6 @@ class _CountingScreenState extends State<CountingScreen> {
                           fontSize: 20,
                           fontWeight: FontWeight.w800,
                           color: _white,
-                          letterSpacing: 1.5,
                         ),
                       ),
                     ],
@@ -1765,6 +1837,7 @@ class _CountingScreenState extends State<CountingScreen> {
                 ),
               ),
             ),
+          const SizedBox(height: 32),
         ],
       ),
     );
@@ -1874,14 +1947,14 @@ class _CountingScreenState extends State<CountingScreen> {
             flex: 2,
             child: Center(
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
                 decoration: BoxDecoration(
                   color: _primaryLight.withOpacity(0.12),
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: _primaryLight.withOpacity(0.3),
-                  ),
+                  border: Border.all(color: _primaryLight.withOpacity(0.3)),
                 ),
                 child: Text(
                   '${entry.votes}',
