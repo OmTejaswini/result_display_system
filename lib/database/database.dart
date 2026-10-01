@@ -297,6 +297,20 @@ class AppDatabase extends _$AppDatabase {
     return state.pendingRound;
   }
 
+  // ── Query: last stored CU IP (most recently connected) ────────────────────
+  /// Returns the controlUnitIp of the control unit that most recently connected
+  /// (highest lastConnectedTimestamp). Used on app restart to identify which
+  /// CU's data is pending display when the session was closed mid-round.
+  Future<String?> getLastStoredCuIp() async {
+    final rows = await (select(controlUnits)
+          ..orderBy([
+            (t) => OrderingTerm.desc(t.lastConnectedTimestamp),
+          ])
+          ..limit(1))
+        .get();
+    return rows.isEmpty ? null : rows.first.controlUnitIp;
+  }
+
   // ── Clear results for a CU (reconnect override) ───────────────────────────
 
   Future<void> clearResultsForCu(String cuIp) async {

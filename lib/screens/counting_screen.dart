@@ -51,6 +51,13 @@ class _CountingScreenState extends State<CountingScreen> {
   // CU reconnect tracking: cuSerialId -> whether it is currently receiving
   final Map<String, bool> _cuReceiving = {};
 
+  // ── Restart-recovery: pending display CU ─────────────────────────────────
+  // When the app restarts with pendingRound > displayedRound, this holds the
+  // IP/ID of the CU whose data was stored but not yet displayed. It is used
+  // by _handleStartClicked so that pressing START shows the correct CU's data
+  // (the one from before the app closed) instead of the newly connected CU.
+  String? _pendingDisplayCuId;
+
   // ── Display state ─────────────────────────────────────────────────────────
   // _displayingCuId: the CU whose data is currently ON SCREEN (1-lag behind receiving).
   String? _displayingCuId;
@@ -117,8 +124,27 @@ class _CountingScreenState extends State<CountingScreen> {
         _displayedRound = displayed;
       });
       if (displayed > 0) await _refreshCumulativeOnly();
+
+      // ── Restart-recovery logic ─────────────────────────────────────────
+      // If there is a round that was stored but not yet displayed (i.e., the
+      // app was closed after receiving a CU's data but before pressing START
+      // to display it), find the CU whose data is in the DB and remember its
+      // IP so that the next START press shows the correct CU's data, even
+      // though a different (newer) CU may now be connected.
+      if (pending > displayed) {
+        final lastCuIp = await _database.getLastStoredCuIp();
+        if (lastCuIp != null && lastCuIp.isNotEmpty) {
+          setState(() {
+            _pendingDisplayCuId = lastCuIp;
+          });
+          debugPrint(
+            '[CS] Restart recovery: pending=$pending displayed=$displayed '
+            '— will display CU $lastCuIp data on next START.',
+          );
+        }
+      }
     } catch (e) {
-      debugPrint('❌ State load error: $e');
+      debugPrint('State load error: $e');
     }
   }
 
@@ -394,8 +420,25 @@ class _CountingScreenState extends State<CountingScreen> {
     // ============================================================
     if (_pendingRound > _displayedRound) {
       final newDisplayed = _displayedRound + 1;
-      // Capture the current receiving CU id as the displaying CU id.
-      final displayingId = _cuId;
+
+      // ── Restart-recovery: use pending CU if set ────────────────────────
+      // If the app was previously closed before the stored CU's data was
+      // displayed, _pendingDisplayCuId holds that CU's IP/ID. Use it so
+      // we display the correct (previously stored) CU's data instead of
+      // the newly connected CU's data (which may not be in the DB yet).
+      final displayingId = _pendingDisplayCuId ?? _cuId;
+
+      // Clear the pending display CU once we're about to show its data.
+      final hadPendingDisplayCu = _pendingDisplayCuId != null;
+      if (hadPendingDisplayCu) {
+        setState(() {
+          _pendingDisplayCuId = null;
+        });
+        debugPrint(
+          '[CS] Restart recovery: displaying stored CU $displayingId data '
+          '(round $newDisplayed).',
+        );
+      }
 
       setState(() {
         _displayedRound = newDisplayed;
@@ -439,13 +482,19 @@ class _CountingScreenState extends State<CountingScreen> {
     _displayTimer?.cancel();
     _isPlayingQueue = false;
 
-    // Use the active CU IP to load its latest results ordered by receipt time.
-    final cuIp = _cuId?.isNotEmpty == true ? _cuId! : AppConfig.cuHost;
+    // Use the *displaying* CU IP (not the currently connected CU) to load its
+    // latest results ordered by receipt time. This is important after a restart
+    // where _displayingCuId may point to a previously stored CU (e.g., CU 3)
+    // while _cuId is the newly connected CU (e.g., CU 4).
+    final cuIp = (_displayingCuId?.isNotEmpty == true
+            ? _displayingCuId!
+            : null) ??
+        (_cuId?.isNotEmpty == true ? _cuId! : AppConfig.cuHost);
     List<CuCandidateResult> results;
     try {
       results = await _database.getLatestResultsOrderedByReceived(cuIp);
     } catch (e) {
-      debugPrint('❌ Failed to load CU data: $e');
+      debugPrint('Failed to load CU data: $e');
       return;
     }
 
@@ -520,7 +569,7 @@ class _CountingScreenState extends State<CountingScreen> {
         });
       }
     } catch (e) {
-      debugPrint('❌ Cumulative refresh error: $e');
+      debugPrint('Cumulative refresh error: $e');
     }
   }
 
@@ -667,6 +716,7 @@ class _CountingScreenState extends State<CountingScreen> {
         _cuId = null;
         _cuIp = null;
         _displayingCuId = null;
+        _pendingDisplayCuId = null;
         _cuConnected = false;
         _lastDataReceivedTime = null;
         _candidateScrollIndex = 0;
@@ -1501,7 +1551,7 @@ class _CountingScreenState extends State<CountingScreen> {
                 Expanded(
                   flex: 2,
                   child: Text(
-                    'Cumulative the prev CU',
+                    'Cumulative till the prev CU',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 11,

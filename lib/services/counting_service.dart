@@ -4,11 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-enum CountDataType {
-  serialNumber,
-  vote,
-  end,
-}
+enum CountDataType { serialNumber, vote, end }
 
 class CountDataEvent {
   final String ip;
@@ -43,22 +39,18 @@ class CountingService {
   final StreamController<List<String>> _connectionController =
       StreamController<List<String>>.broadcast();
 
-  Stream<List<String>> get connectionStream =>
-      _connectionController.stream;
+  Stream<List<String>> get connectionStream => _connectionController.stream;
 
   final StreamController<CountDataEvent> _dataController =
       StreamController<CountDataEvent>.broadcast();
 
-  Stream<CountDataEvent> get dataStream =>
-      _dataController.stream;
+  Stream<CountDataEvent> get dataStream => _dataController.stream;
 
-  final StreamController<Map<String, Map<String, int>>>
-      _resultsController =
+  final StreamController<Map<String, Map<String, int>>> _resultsController =
       StreamController<Map<String, Map<String, int>>>.broadcast();
 
-  Stream<Map<String, Map<String, int>>>
-      get controlUnitResultsStream =>
-          _resultsController.stream;
+  Stream<Map<String, Map<String, int>>> get controlUnitResultsStream =>
+      _resultsController.stream;
 
   bool get isConnected => _isConnected;
 
@@ -71,9 +63,7 @@ class CountingService {
   }
 
   Map<String, Map<String, int>> getCurrentResults() {
-    return {
-      _controlUnitIp: Map<String, int>.from(_latestResults),
-    };
+    return {_controlUnitIp: Map<String, int>.from(_latestResults)};
   }
 
   Map<String, int>? getControlUnitResult(String ip) {
@@ -95,10 +85,7 @@ class CountingService {
         '$_controlUnitIp:$_controlUnitPort',
       );
 
-      _socket = await Socket.connect(
-        _controlUnitIp,
-        _controlUnitPort,
-      );
+      _socket = await Socket.connect(_controlUnitIp, _controlUnitPort);
 
       _isConnected = true;
 
@@ -107,34 +94,26 @@ class CountingService {
         '$_controlUnitIp:$_controlUnitPort',
       );
 
-      _connectionController.add(
-        [_controlUnitIp],
-      );
+      _connectionController.add([_controlUnitIp]);
 
       _socket!.listen(
         (data) {
           _handleRawData(data);
         },
         onError: (error) {
-          debugPrint(
-            '[CountingService] Socket error: $error',
-          );
+          debugPrint('[CountingService] Socket error: $error');
 
           _handleDisconnect();
         },
         onDone: () {
-          debugPrint(
-            '[CountingService] CU disconnected',
-          );
+          debugPrint('[CountingService] CU disconnected');
 
           _handleDisconnect();
         },
         cancelOnError: false,
       );
     } catch (e) {
-      debugPrint(
-        '[CountingService] Failed to connect to CU: $e',
-      );
+      debugPrint('[CountingService] Failed to connect to CU: $e');
 
       _isConnected = false;
       _socket = null;
@@ -145,9 +124,7 @@ class CountingService {
 
   Future<void> sendTextTrigger() async {
     if (!_isConnected || _socket == null) {
-      debugPrint(
-        '[CountingService] Cannot send TEXT - CU not connected',
-      );
+      debugPrint('[CountingService] Cannot send TEXT - CU not connected');
 
       return;
     }
@@ -156,13 +133,9 @@ class CountingService {
       _socket!.write('TEXT\n');
       await _socket!.flush();
 
-      debugPrint(
-        '[CountingService] TEXT trigger sent to CU',
-      );
+      debugPrint('[CountingService] TEXT trigger sent to CU');
     } catch (e) {
-      debugPrint(
-        '[CountingService] Failed to send TEXT: $e',
-      );
+      debugPrint('[CountingService] Failed to send TEXT: $e');
     }
   }
 
@@ -192,9 +165,7 @@ class CountingService {
   }
 
   void _parseLine(String line) {
-    debugPrint(
-      '[CountingService] CU: $line',
-    );
+    debugPrint('[CountingService] CU: $line');
 
     if (line == 'END') {
       _dataController.add(
@@ -231,10 +202,7 @@ class CountingService {
 
       String voteText = parts[1].trim();
 
-      voteText = voteText.replaceFirst(
-        RegExp(r'^VOTES-'),
-        '',
-      );
+      voteText = voteText.replaceFirst(RegExp(r'^VOTES-'), '');
 
       final votes = int.tryParse(voteText);
 
@@ -250,12 +218,9 @@ class CountingService {
           ),
         );
 
-        _resultsController.add(
-          {
-            _controlUnitIp:
-                Map<String, int>.from(_latestResults),
-          },
-        );
+        _resultsController.add({
+          _controlUnitIp: Map<String, int>.from(_latestResults),
+        });
       }
     }
   }
