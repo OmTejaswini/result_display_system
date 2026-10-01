@@ -14,25 +14,30 @@ jobs:
       - name: Build Flutter App inside Native ARM64 Docker Container
         run: |
           docker run --rm --platform linux/arm64 -v ${{ github.workspace }}:/workspace -w /workspace arm64v8/ubuntu:24.04 bash -c "
-            # 1. Update and install standard Linux build packages
-            apt-get update && apt-get install -y git curl unzip clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+            set -e
+            
+            # 1. Install extended build dependencies for common Flutter plugins
+            apt-get update && apt-get install -y \
+              git curl unzip clang cmake ninja-build pkg-config \
+              libgtk-3-dev liblzma-dev libstdc++-12-dev \
+              libsecret-1-dev libjsoncpp-dev libcurl4-openssl-dev
 
-            # 2. Download stable Flutter SDK into a static container path
+            # 2. Download stable Flutter SDK
             git clone https://github.com/flutter/flutter.git -b stable --depth 1 /opt/flutter
+            export PATH=\"/opt/flutter/bin:\$PATH\"
 
-            # 3. Add absolute path safe verification parameters
+            # 3. Git security context fix
             git config --global --add safe.directory /workspace
 
-            # 4. Initialize the Flutter toolchain securely
-            /opt/flutter/bin/flutter doctor
+            # 4. Flutter setup and build
+            flutter config --no-analytics
+            flutter config --enable-linux-desktop
+            
+            flutter pub get
+            flutter build linux --release
 
-            # 5. Trigger configuration using direct paths
-            /opt/flutter/bin/flutter config --no-analytics
-            /opt/flutter/bin/flutter config --enable-linux-desktop
-
-            # 6. Reinitialize internal platform files and build the binary
-            /opt/flutter/bin/flutter create --platforms=linux .
-            /opt/flutter/bin/flutter build linux --release
+            # 5. Fix output file permissions for GitHub Runner user
+            chown -R $(id -u):$(id -g) /workspace/build
           "
 
       - name: Move and Isolate Clean App Bundle
