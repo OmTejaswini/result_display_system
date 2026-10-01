@@ -1,0 +1,47 @@
+name: Build Flutter for Raspberry Pi (ARM64)
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU for ARM64 Emulation
+        uses: docker/setup-qemu-action@v3
+
+      - name: Build Flutter App inside Native ARM64 Docker Container
+        run: |
+          docker run --rm --platform linux/arm64 -v ${{ github.workspace }}:/workspace -w /workspace arm64v8/ubuntu:24.04 bash -c "
+            # 1. Update and install standard Linux build packages
+            apt-get update && apt-get install -y git curl unzip clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+
+            # 2. Download stable Flutter SDK into a static container path
+            git clone https://github.com/flutter/flutter.git -b stable --depth 1 /opt/flutter
+
+            # 3. Add absolute path safe verification parameters
+            git config --global --add safe.directory /workspace
+
+            # 4. Initialize the Flutter toolchain securely
+            /opt/flutter/bin/flutter doctor
+
+            # 5. Trigger configuration using direct paths
+            /opt/flutter/bin/flutter config --no-analytics
+            /opt/flutter/bin/flutter config --enable-linux-desktop
+
+            # 6. Reinitialize internal platform files and build the binary
+            /opt/flutter/bin/flutter create --platforms=linux .
+            /opt/flutter/bin/flutter build linux --release
+          "
+
+      - name: Move and Isolate Clean App Bundle
+        run: |
+          mkdir -p ./output-bundle
+          cp -r build/linux/arm64/release/bundle/* ./output-bundle/
+
+      - name: Upload Clean ARM64 App Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: raspberry-pi-arm64-app
+          path: ./output-bundle/
