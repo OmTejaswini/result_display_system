@@ -96,22 +96,41 @@ class CountingService {
 
       _connectionController.add([_controlUnitIp]);
 
+      // _socket!.listen(
+      //   (data) {
+      //     _handleRawData(data);
+      //   },
+      //   onError: (error) {
+      //     debugPrint('[CountingService] Socket error: $error');
+
+      //     _handleDisconnect();
+      //   },
+      //   onDone: () {
+      //     debugPrint('[CountingService] CU disconnected');
+
+      //     _handleDisconnect();
+      //   },
+      //   cancelOnError: false,
+      // );
+      // await sendTextTrigger();
       _socket!.listen(
         (data) {
           _handleRawData(data);
         },
         onError: (error) {
           debugPrint('[CountingService] Socket error: $error');
-
           _handleDisconnect();
         },
         onDone: () {
           debugPrint('[CountingService] CU disconnected');
-
           _handleDisconnect();
         },
         cancelOnError: false,
       );
+
+      // Trigger CU after connection is established
+      debugPrint('[CountingService] Sending TEXT trigger to CU');
+      await sendTextTrigger();
     } catch (e) {
       debugPrint('[CountingService] Failed to connect to CU: $e');
 

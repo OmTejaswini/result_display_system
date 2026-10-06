@@ -1,4 +1,4 @@
-﻿/// ============================================================
+/// ============================================================
 ///  APP CONFIGURATION — Modify all system parameters here.
 /// ============================================================
 class AppConfig {
@@ -13,17 +13,6 @@ class AppConfig {
 
   /// Timeout (seconds) when attempting to connect to the CU.
   static const int cuConnectTimeoutSeconds = 5;
-
-  // ── Display Timing ────────────────────────────────────────────────────────
-  /// Delay (milliseconds) between displaying consecutive candidate rows.
-  /// This matches the real EVM output cadence. If the real gap between
-  /// two consecutive candidate lines is smaller than [minRealGapThresholdMs],
-  /// this value is used as a fallback.
-  static const int minCandidateDisplayDelayMs = 5000; // 5 seconds
-
-  /// Minimum real gap (ms) required to use the real timestamp; otherwise
-  /// [minCandidateDisplayDelayMs] is used.
-  static const int minRealGapThresholdMs = 500;
 
   // ── Auto-scroll ───────────────────────────────────────────────────────────
   /// Seconds of inactivity after which the candidate list auto-scrolls.
