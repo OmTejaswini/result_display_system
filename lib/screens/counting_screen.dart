@@ -247,7 +247,7 @@ class _CountingScreenState extends State<CountingScreen> {
     final wsParts = line.split(RegExp(r'\s+'));
 
     // ── END ──────────────────────────────────────────────────────────────────
-    if (line.toUpperCase() == 'END') {
+    if (line.toUpperCase().startsWith('END')) {
       if (_receivingRound <= 0) return;
 
       if (_receivingRound > _pendingRound) {
