@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 import '../app_config.dart';
@@ -8,6 +9,12 @@ import 'package:intl/intl.dart';
 import 'package:csv/csv.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
+
+class _LiveItem {
+  final String primary; // big top text
+  final String? secondary; // optional sub-text (votes)
+  const _LiveItem(this.primary, [this.secondary]);
+}
 
 class CountingScreen extends StatefulWidget {
   const CountingScreen({super.key});
@@ -58,6 +65,11 @@ class _CountingScreenState extends State<CountingScreen> {
   int _currentCuTotalPolledVotes = 0;
   bool _currentCuTotalPolledCounted = false;
   int _totalPolledVotes = 0;
+
+  // ── Right-panel live item queue ───────────────────────────────────────────
+  final Queue<_LiveItem> _liveDisplayQueue = Queue();
+  _LiveItem? _currentLiveItem;
+  Timer? _liveDisplayTimer;
 
   // Keep socket lines strictly ordered so DB writes/cumulative reads cannot race.
   Future<void> _lineProcessing = Future<void>.value();
@@ -291,7 +303,10 @@ class _CountingScreenState extends State<CountingScreen> {
           }
         }
       }
-      if (mounted) setState(() => _currentCuPreDataLines.add(line));
+      if (mounted) {
+        setState(() => _currentCuPreDataLines.add(line));
+        _enqueueLiveItem(line);
+      }
       return;
     }
 
@@ -333,6 +348,7 @@ class _CountingScreenState extends State<CountingScreen> {
           _currentCuPollDate = key.isNotEmpty ? key : null;
           _currentCuPreDataLines.add(line);
         });
+        _enqueueLiveItem(line);
       }
       return;
     }
@@ -344,6 +360,7 @@ class _CountingScreenState extends State<CountingScreen> {
           _currentCuConstituency = key.isNotEmpty ? key : null;
           _currentCuPreDataLines.add(line);
         });
+        _enqueueLiveItem(line);
       }
       return;
     }
@@ -355,6 +372,7 @@ class _CountingScreenState extends State<CountingScreen> {
           _currentCuBoothNo = key.isNotEmpty ? key : null;
           _currentCuPreDataLines.add(line);
         });
+        _enqueueLiveItem(line);
       }
       return;
     }
@@ -398,9 +416,15 @@ class _CountingScreenState extends State<CountingScreen> {
           _currentCuDataComplete = false;
           _waitingForNextCu = false;
           _requestingNextCu = false;
+          // Reset live display queue for new CU session.
+          _liveDisplayQueue.clear();
+          _currentLiveItem = null;
+          _liveDisplayTimer?.cancel();
+          _liveDisplayTimer = null;
+          _currentCuPreDataLines.clear();
         });
+        _enqueueLiveItem(line);
       }
-      if (mounted) setState(() => _currentCuPreDataLines.add(line));
 
       debugPrint(
         'SLNUM: $key -> receiving round $nextRound (reconnect: $wasReceiving)',
@@ -449,12 +473,13 @@ class _CountingScreenState extends State<CountingScreen> {
           ..clear()
           ..addAll(updatedCumulative);
 
-        // The right panel contains ONLY this candidate.
+        // The right panel shows this candidate via the live queue.
         _currentCandidateName = key;
         _currentCandidateVotes = votes;
         _currentCuDataComplete = false;
         _waitingForNextCu = false;
       });
+      _enqueueLiveItem(key, 'VOTES-$votes');
       return;
     }
   }
@@ -1040,8 +1065,32 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
+  void _enqueueLiveItem(String primary, [String? secondary]) {
+    if (!mounted) return;
+    _liveDisplayQueue.add(_LiveItem(primary, secondary));
+    // Start advancing only when the timer is idle.
+    if (_liveDisplayTimer == null || !_liveDisplayTimer!.isActive) {
+      _advanceLiveDisplay();
+    }
+  }
+
+  void _advanceLiveDisplay() {
+    _liveDisplayTimer?.cancel();
+    if (!mounted) return;
+    if (_liveDisplayQueue.isNotEmpty) {
+      setState(() => _currentLiveItem = _liveDisplayQueue.removeFirst());
+      // Show each item for 2.5 seconds then move to the next.
+      _liveDisplayTimer = Timer(
+        const Duration(milliseconds: 2500),
+        _advanceLiveDisplay,
+      );
+    }
+    // If queue is empty the last item stays visible — no clearing.
+  }
+
   @override
   void dispose() {
+    _liveDisplayTimer?.cancel();
     _cuSocketSub?.cancel();
     _cuSocket?.destroy();
     _database.close();
@@ -1661,99 +1710,126 @@ class _CountingScreenState extends State<CountingScreen> {
             ),
           ),
           Expanded(
-            child:
-                _currentCandidateName == null && _currentCuPreDataLines.isEmpty
+            child: _currentLiveItem == null
                 ? _buildWaitingState()
-                : SingleChildScrollView(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (_currentCuPreDataLines.isNotEmpty)
-                          Container(
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: _bgCardAlt.withOpacity(0.55),
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: _border),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'CU DATA',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                    color: _textMuted,
-                                    letterSpacing: 0.8,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                ..._currentCuPreDataLines.map(
-                                  (line) => Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 3,
-                                    ),
-                                    child: Text(
-                                      '[CU-01] SENT -> $line',
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                        color: _textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        if (_currentCandidateName != null) ...[
-                          const SizedBox(height: 24),
-                          Center(
-                            child: Column(
-                              children: [
-                                Text(
-                                  _currentCandidateName!,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontSize: 40,
-                                    fontWeight: FontWeight.w900,
-                                    color: _textPrimary,
-                                  ),
-                                ),
-                                const SizedBox(height: 20),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 34,
-                                    vertical: 18,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: _primary.withOpacity(0.1),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: _primary.withOpacity(0.25),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    'VOTES-${_currentCandidateVotes ?? 0}',
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      fontSize: 34,
-                                      fontWeight: FontWeight.w900,
-                                      color: _primary,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
+                : _buildLiveItemDisplay(_currentLiveItem!),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildLiveItemDisplay(_LiveItem item) {
+    final bool isVoteItem = item.secondary != null;
+
+    // Vote items already arrive as two separately styled values:
+    // candidate name on top and vote count below.
+    if (isVoteItem) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                item.primary,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 52,
+                  fontWeight: FontWeight.w900,
+                  color: _textPrimary,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              const SizedBox(height: 24),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 36,
+                  vertical: 20,
+                ),
+                decoration: BoxDecoration(
+                  color: _primary.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: _primary.withOpacity(0.25),
+                    width: 2,
+                  ),
+                ),
+                child: Text(
+                  item.secondary!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 46,
+                    fontWeight: FontWeight.w900,
+                    color: _primary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Metadata is received in the form:
+    //   KEY,VALUE
+    //
+    // Display it as:
+    //   KEY
+    //   VALUE
+    //
+    // Both lines intentionally use exactly the same typography and alignment.
+    final commaIndex = item.primary.indexOf(',');
+    final bool hasMetadataValue =
+        commaIndex > 0 && commaIndex < item.primary.length - 1;
+
+    if (hasMetadataValue) {
+      final String topValue = item.primary.substring(0, commaIndex).trim();
+      final String bottomValue = item.primary.substring(commaIndex + 1).trim();
+
+      const metadataStyle = TextStyle(
+        fontSize: 36,
+        fontWeight: FontWeight.w900,
+        color: _textPrimary,
+        letterSpacing: 0.5,
+        height: 1.15,
+      );
+
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(topValue, textAlign: TextAlign.center, style: metadataStyle),
+              const SizedBox(height: 8),
+              Text(
+                bottomValue,
+                textAlign: TextAlign.center,
+                style: metadataStyle,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Fallback for a normal single-line live item.
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Text(
+          item.primary,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 36,
+            fontWeight: FontWeight.w900,
+            color: _textPrimary,
+            letterSpacing: 0.5,
+          ),
+        ),
       ),
     );
   }
