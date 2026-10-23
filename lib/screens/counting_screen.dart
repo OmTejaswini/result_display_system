@@ -1,20 +1,13 @@
 import 'package:flutter/material.dart';
 import 'dart:async';
-import 'dart:collection';
 import 'dart:io';
-import 'dart:typed_data';
 import '../app_config.dart';
 import '../database/database.dart';
+import '../services/data_coordinator.dart';
 import 'package:intl/intl.dart';
 import 'package:csv/csv.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
-
-class _LiveItem {
-  final String primary; // big top text
-  final String? secondary; // optional sub-text (votes)
-  const _LiveItem(this.primary, [this.secondary]);
-}
 
 class CountingScreen extends StatefulWidget {
   const CountingScreen({super.key});
@@ -23,69 +16,14 @@ class CountingScreen extends StatefulWidget {
   State<CountingScreen> createState() => _CountingScreenState();
 }
 
-class _CountingScreenState extends State<CountingScreen> {
-  final AppDatabase _database = AppDatabase();
+class _CountingScreenState extends State<CountingScreen>
+    with TickerProviderStateMixin {
+  late final AppDatabase _database;
+  late final DataCoordinator _coordinator;
 
-  // ── CU TCP socket ─────────────────────────────────────────────────────────
-  Socket? _cuSocket;
-  StreamSubscription<Uint8List>? _cuSocketSub;
-  String _receiveBuffer = '';
+  StreamSubscription<DataUpdate>? _updateSub;
 
-  // ── CU connection / identity ──────────────────────────────────────────────
-  String? _cuId; // Currently receiving CU serial/id
-  String? _cuIp;
-  bool _cuConnected = false;
-
-  // ── CU reconnect tracking: cuSerialId -> whether it is currently receiving ─
-  final Map<String, bool> _cuReceiving = {};
-
-  // ── Current CU info (received with SLNUM and pre-data lines) ─────────────
-  String? _currentCuSerial;
-  DateTime? _currentCuConnectedAt;
-  String? _currentCuPollDate; // from POLLDATE line if present
-  String? _currentCuConstituency; // from CONST/AC line if present
-  String? _currentCuBoothNo; // from BOOTH line if present
-  bool _currentCuDataComplete = false; // true after END received
-  bool _waitingForNextCu = false;
-  bool _requestingNextCu = false;
-
-  // ── Live display data ─────────────────────────────────────────────────────
-  // Left panel: all candidates received from the current CU, in the exact
-  // order in which the CU sent them.
-  final Map<String, int> _currentCuLiveVotes = {};
-  final List<String> _candidateNames = [];
-  final Map<String, int> _cumulativeData = {};
-
-  // Right panel: only the candidate currently being received.
-  String? _currentCandidateName;
-  int? _currentCandidateVotes;
-
-  final List<String> _currentCuPreDataLines = [];
-  int _currentCuCandidatesCount = 0;
-  int _currentCuTotalPolledVotes = 0;
-  bool _currentCuTotalPolledCounted = false;
-  int _totalPolledVotes = 0;
-
-  // ── Right-panel live item queue ───────────────────────────────────────────
-  final Queue<_LiveItem> _liveDisplayQueue = Queue();
-  _LiveItem? _currentLiveItem;
-  Timer? _liveDisplayTimer;
-
-  // Keep socket lines strictly ordered so DB writes/cumulative reads cannot race.
-  Future<void> _lineProcessing = Future<void>.value();
-
-  // ── Auto-scroll ───────────────────────────────────────────────────────────
-  DateTime? _lastDataReceivedTime;
-
-  // ── Header ────────────────────────────────────────────────────────────────
-  String _acAsNumber = AppConfig.defaultAcNumber;
-  String _pcNumber = AppConfig.defaultPcNumber;
-
-  // ── Round state (kept for DB compatibility) ───────────────────────────────
-  int _pendingRound = 0;
-  int _receivingRound = 0;
-
-  // ── Theme (unchanged) ─────────────────────────────────────────────────────
+  // ── Theme ─────────────────────────────────────────────────────────────────
   static const Color _primary = Color(0xFF1A1A42);
   static const Color _primaryLight = Color(0xFF3D3D7A);
   static const Color _primaryDark = Color(0xFF12122E);
@@ -103,450 +41,87 @@ class _CountingScreenState extends State<CountingScreen> {
   static const Color _error = Color(0xFFEF4444);
   static const Color _headerLight = Color(0xFFEEF2FF);
 
-  // ═══════════════════════════════════════════════════════════════════════════
+  // CU accent colors for visual differentiation.
+  static const List<Color> _cuColors = [
+    Color(0xFF6366F1), // CU1 - indigo
+    Color(0xFF0EA5E9), // CU2 - sky blue
+    Color(0xFF10B981), // CU3 - emerald
+    Color(0xFFF59E0B), // CU4 - amber
+  ];
+
+  // ── State ─────────────────────────────────────────────────────────────────
+  bool _serverStarted = false;
+  String? _serverError;
+
+  // Animation controllers for count updates.
+  final Map<String, AnimationController> _countAnimations = {};
+
+  // ─────────────────────────────────────────────────────────────────────────
   // Lifecycle
-  // ═══════════════════════════════════════════════════════════════════════════
+  // ─────────────────────────────────────────────────────────────────────────
 
   @override
   void initState() {
     super.initState();
-    // Restore the cumulative table before opening the CU socket so the table
-    // is already populated when live data starts arriving.
+    _database = AppDatabase();
+    _coordinator = DataCoordinator(database: _database);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await _loadPersistedState();
-      if (mounted) {
-        await _connectToCu();
-      }
+      await _startSystem();
     });
   }
 
-  Future<void> _loadPersistedState() async {
+  Future<void> _startSystem() async {
     try {
-      final state = await _database.getOrCreateAppState();
-      final highestStored = await _database.getHighestStoredRound();
-      final pending = state.pendingRound.clamp(0, highestStored).toInt();
-      if (!mounted) return;
-      // Restore the cumulative table immediately when the screen opens.
-      // The current-CU column is intentionally initialized to zero because
-      // no new CU data has been received in this session yet.
-      Map<String, int> cumulative = {};
-      try {
-        cumulative = await _database.getCumulativeResults();
-      } catch (e) {
-        debugPrint('Initial cumulative load error: $e');
+      await _coordinator.start();
+      if (mounted) {
+        setState(() {
+          _serverStarted = true;
+          _serverError = null;
+        });
       }
-
-      if (!mounted) return;
-      setState(() {
-        _pendingRound = pending;
-        _receivingRound = pending + 1;
-        _cumulativeData
-          ..clear()
-          ..addAll(cumulative);
-
-        // Restore the candidate list so the table is visible immediately.
-        // Map insertion order is retained; live CU data can extend it later
-        // in the exact order received.
-        _candidateNames
-          ..clear()
-          ..addAll(cumulative.keys);
-
-        for (final candidate in _candidateNames) {
-          _currentCuLiveVotes[candidate] = 0;
-        }
-      });
+      _updateSub = _coordinator.updates.listen(_onDataUpdate);
     } catch (e) {
-      debugPrint('State load error: $e');
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // CU TCP Connection
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  Future<bool> _connectToCu() async {
-    if (_cuSocket != null && _cuConnected) return true;
-    try {
-      await _disconnectFromCu(updateUi: false);
-      debugPrint(
-        '[CS] Connecting to CU ${AppConfig.cuHost}:${AppConfig.cuPort}...',
-      );
-      final socket = await Socket.connect(
-        AppConfig.cuHost,
-        AppConfig.cuPort,
-        timeout: Duration(seconds: AppConfig.cuConnectTimeoutSeconds),
-      );
-      _cuSocket = socket;
-      _cuIp = AppConfig.cuHost;
-      _cuConnected = true;
-      if (mounted) setState(() {});
-      _cuSocketSub = socket.listen(
-        _handleCuBytes,
-        onError: (error) {
-          debugPrint('[CS] CU socket error: $error');
-          _disconnectFromCu();
-        },
-        onDone: () {
-          debugPrint('[CS] CU disconnected.');
-          _disconnectFromCu();
-        },
-        cancelOnError: false,
-      );
-      debugPrint(
-        '[CS] Connected to CU ${AppConfig.cuHost}:${AppConfig.cuPort}',
-      );
-      try {
-        debugPrint('[CS] Sending TEXT trigger to CU...');
-        socket.write('TEXT\n');
-        await socket.flush();
-        debugPrint('[CS] TEXT trigger sent to CU.');
-      } catch (e) {
-        debugPrint('[CS] Failed to send TEXT trigger: $e');
-      }
-      return true;
-    } catch (e) {
-      debugPrint('[CS] CU connection failed: $e');
-      _cuSocket = null;
-      _cuConnected = false;
-      if (mounted) setState(() {});
-      return false;
-    }
-  }
-
-  Future<void> _disconnectFromCu({bool updateUi = true}) async {
-    await _cuSocketSub?.cancel();
-    _cuSocketSub = null;
-    try {
-      await _cuSocket?.close();
-    } catch (_) {}
-    _cuSocket = null;
-    _cuConnected = false;
-    if (updateUi && mounted) setState(() {});
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // CU data parsing
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  void _handleCuBytes(Uint8List bytes) {
-    _receiveBuffer += String.fromCharCodes(bytes);
-    final lines = _receiveBuffer.split('\n');
-    _receiveBuffer = lines.removeLast();
-    for (final rawLine in lines) {
-      final line = rawLine.trim();
-      if (line.isEmpty) continue;
-
-      _lineProcessing = _lineProcessing.then<void>((_) => _handleCuLine(line));
-    }
-  }
-
-  Future<void> _handleCuLine(String line) async {
-    debugPrint('[CS] CU -> $line');
-    final receivedAt = DateTime.now();
-    final parts = line.split(',');
-    final wsParts = line.split(RegExp(r'\s+'));
-
-    // ── END ──────────────────────────────────────────────────────────────────
-    if (line.toUpperCase().startsWith('END')) {
-      if (_receivingRound <= 0) return;
-
-      if (_receivingRound > _pendingRound) {
-        final newPending = _receivingRound;
-
-        if (mounted) {
-          setState(() {
-            _pendingRound = newPending;
-            _currentCuDataComplete = true;
-            _waitingForNextCu = true;
-            _requestingNextCu = false;
-          });
-        }
-
-        try {
-          await _database.updateAppState(
-            pendingRound: newPending,
-            displayedRound: newPending,
-          );
-        } catch (e) {
-          debugPrint('DB state update error: $e');
-        }
-
-        debugPrint('Round $newPending received and displayed live.');
-      }
-
-      _receivingRound = _pendingRound + 1;
-      // Mark the CU as having cleanly finished.
-      if (_cuId != null) _cuReceiving.remove(_cuId);
-      return;
-    }
-
-    final upperLine = line.toUpperCase();
-    if (upperLine.startsWith('POLLRESULT,') ||
-        upperLine.startsWith('PST') ||
-        upperLine.startsWith('PET') ||
-        upperLine.startsWith('CANDIDATES,') ||
-        upperLine.startsWith('TOTALPOLLED,')) {
-      if (upperLine.startsWith('CANDIDATES,')) {
-        final count = int.tryParse(parts.length > 1 ? parts[1].trim() : '');
-        if (count != null) _currentCuCandidatesCount = count;
-      }
-      if (upperLine.startsWith('TOTALPOLLED,')) {
-        final rawVotes = parts.length > 1 ? parts[1].trim() : '';
-        final parsedVotes = int.tryParse(
-          rawVotes.replaceFirst(RegExp(r'^VOTES-', caseSensitive: false), ''),
-        );
-        if (parsedVotes != null) {
-          _currentCuTotalPolledVotes = parsedVotes;
-          if (!_currentCuTotalPolledCounted) {
-            _totalPolledVotes += parsedVotes;
-            _currentCuTotalPolledCounted = true;
-          }
-        }
-      }
-      if (mounted) {
-        setState(() => _currentCuPreDataLines.add(line));
-        _enqueueLiveItem(line);
-      }
-      return;
-    }
-
-    String type = '';
-    String key = '';
-    int votes = 0;
-
-    if (parts.length >= 2) {
-      type = parts[0].trim().toUpperCase();
-      key = parts[1].trim();
-
-      if (type.startsWith('CAND-')) {
-        key = type; // Keep full CAND-XX key
-        if (parts.length >= 3) {
-          votes = int.tryParse(parts[2].trim()) ?? 0;
-        } else {
-          final vm = RegExp(
-            r'^VOTES-(\d+)$',
-            caseSensitive: false,
-          ).firstMatch(parts[1].trim());
-          votes = vm == null ? 0 : int.parse(vm.group(1)!);
-        }
-        type = 'CAND';
-      }
-    } else if (wsParts.length >= 2) {
-      type = wsParts[0].trim().toUpperCase();
-      key = wsParts[1].trim();
-      if (type.startsWith('CAND')) {
-        votes =
-            int.tryParse(wsParts.length >= 3 ? wsParts[2].trim() : '0') ?? 0;
-        type = 'CAND';
-      }
-    }
-
-    // ── Pre-data: POLLDATE ────────────────────────────────────────────────
-    if (type == 'POLLDATE') {
       if (mounted) {
         setState(() {
-          _currentCuPollDate = key.isNotEmpty ? key : null;
-          _currentCuPreDataLines.add(line);
+          _serverError = e.toString();
         });
-        _enqueueLiveItem(line);
       }
-      return;
     }
+  }
 
-    // ── Pre-data: CONSTITUENCY / AC ────────────────────────────────────────
-    if (type == 'CONST' || type == 'AC' || type == 'CONSTITUENCY') {
-      if (mounted) {
-        setState(() {
-          _currentCuConstituency = key.isNotEmpty ? key : null;
-          _currentCuPreDataLines.add(line);
-        });
-        _enqueueLiveItem(line);
-      }
-      return;
+  void _onDataUpdate(DataUpdate update) {
+    if (!mounted) return;
+    setState(() {});
+    // Trigger flash animation for updated candidate.
+    if (update.candidateName != null) {
+      _flashCandidate(update.candidateName!);
     }
+  }
 
-    // ── Pre-data: BOOTH ────────────────────────────────────────────────────
-    if (type == 'BOOTH') {
-      if (mounted) {
-        setState(() {
-          _currentCuBoothNo = key.isNotEmpty ? key : null;
-          _currentCuPreDataLines.add(line);
-        });
-        _enqueueLiveItem(line);
-      }
-      return;
-    }
-
-    // ── SLNUM (CU serial / reconnect detection) ────────────────────────────
-    if (type == 'SLNUM') {
-      if (key.isEmpty) return;
-      final nextRound = _pendingRound + 1;
-
-      // Reconnect detection: if this CU was already mid-transmission,
-      // clear the in-progress UI state for the new transmission.
-      final wasReceiving = _cuReceiving[key] == true;
-      if (wasReceiving) {
-        debugPrint('[CS] CU $key reconnected — clearing in-progress UI data.');
-      }
-
-      _cuReceiving[key] = true;
-      _receivingRound = nextRound;
-
-      if (mounted) {
-        setState(() {
-          _cuId = key;
-          _cuIp ??= AppConfig.cuHost;
-          _currentCuSerial = key;
-          _currentCuConnectedAt = receivedAt;
-          _currentCuDataComplete = false;
-          _currentCuPollDate = null;
-          _currentCuConstituency = null;
-          _currentCuBoothNo = null;
-          _currentCuCandidatesCount = 0;
-          _currentCuTotalPolledVotes = 0;
-          _currentCuTotalPolledCounted = false;
-
-          // A new CU starts with the current-CU column at zero.
-          // Candidate names and cumulative values are intentionally retained.
-          for (final candidate in _candidateNames) {
-            _currentCuLiveVotes[candidate] = 0;
-          }
-          _currentCandidateName = null;
-          _currentCandidateVotes = null;
-          _currentCuDataComplete = false;
-          _waitingForNextCu = false;
-          _requestingNextCu = false;
-          // Reset live display queue for new CU session.
-          _liveDisplayQueue.clear();
-          _currentLiveItem = null;
-          _liveDisplayTimer?.cancel();
-          _liveDisplayTimer = null;
-          _currentCuPreDataLines.clear();
-        });
-        _enqueueLiveItem(line);
-      }
-
-      debugPrint(
-        'SLNUM: $key -> receiving round $nextRound (reconnect: $wasReceiving)',
+  void _flashCandidate(String name) {
+    if (!_countAnimations.containsKey(name)) {
+      final ctrl = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 600),
       );
-      return;
+      _countAnimations[name] = ctrl;
     }
-
-    // ── CAND ──────────────────────────────────────────────────────────────────
-    if (type == 'CAND') {
-      if (key.isEmpty || _receivingRound <= 0) return;
-      _lastDataReceivedTime = receivedAt;
-
-      // Persist the received result as before. The UI does not derive its
-      // display from the database; it shows the live CU transmission.
-      try {
-        await _database.upsertControlUnitResult(
-          controlUnitIp: _cuId?.isNotEmpty == true ? _cuId! : AppConfig.cuHost,
-          candidateName: key,
-          voteCount: votes,
-          receivedAt: receivedAt,
-        );
-      } catch (e) {
-        debugPrint('DB upsert error: $e');
-      }
-
-      // Read the cumulative values after the DB update. The database remains
-      // the source of truth for the cumulative column across control units.
-      Map<String, int> updatedCumulative = {};
-      try {
-        updatedCumulative = await _database.getCumulativeResults();
-      } catch (e) {
-        debugPrint('Cumulative read error: $e');
-      }
-
-      if (!mounted) return;
-      setState(() {
-        // Preserve the exact order in which candidates arrive from the CU.
-        if (!_candidateNames.contains(key)) {
-          _candidateNames.add(key);
-        }
-        _currentCuLiveVotes[key] = votes;
-        if (_currentCuCandidatesCount == 0) {
-          _currentCuCandidatesCount = _candidateNames.length;
-        }
-        _cumulativeData
-          ..clear()
-          ..addAll(updatedCumulative);
-
-        // The right panel shows this candidate via the live queue.
-        _currentCandidateName = key;
-        _currentCandidateVotes = votes;
-        _currentCuDataComplete = false;
-        _waitingForNextCu = false;
-      });
-      _enqueueLiveItem(key, 'VOTES-$votes');
-      return;
-    }
+    _countAnimations[name]!.forward(from: 0);
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Request next CU
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  Future<void> _requestNextCu() async {
-    if (!_cuConnected ||
-        _cuSocket == null ||
-        !_currentCuDataComplete ||
-        _requestingNextCu) {
-      return;
+  @override
+  void dispose() {
+    _updateSub?.cancel();
+    for (final ctrl in _countAnimations.values) {
+      ctrl.dispose();
     }
-
-    // Do not allow another TEXT trigger until the previous request has started.
-    setState(() {
-      _requestingNextCu = true;
-      _currentCuDataComplete = false;
-      _waitingForNextCu = false;
-      _currentCandidateName = null;
-      _currentCandidateVotes = null;
-      _currentCuPreDataLines.clear();
-      _currentCuCandidatesCount = 0;
-      _currentCuTotalPolledVotes = 0;
-      _currentCuTotalPolledCounted = false;
-
-      // Reset ONLY the current-CU column. Cumulative values stay untouched.
-      for (final candidate in _candidateNames) {
-        _currentCuLiveVotes[candidate] = 0;
-      }
-    });
-
-    try {
-      debugPrint('[CS] Requesting next CU with TEXT trigger...');
-      _cuSocket!.write('TEXT\n');
-      await _cuSocket!.flush();
-      debugPrint('[CS] Next-CU TEXT trigger sent.');
-    } catch (e) {
-      debugPrint('[CS] Failed to request next CU: $e');
-      if (mounted) {
-        setState(() {
-          _requestingNextCu = false;
-          _currentCuDataComplete = true;
-          _waitingForNextCu = true;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Failed to request next CU: $e',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            backgroundColor: _error,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-          ),
-        );
-      }
-    }
+    _coordinator.dispose();
+    super.dispose();
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Hard Reset
-  // ═══════════════════════════════════════════════════════════════════════════
+  // ─────────────────────────────────────────────────────────────────────────
+  // Actions
+  // ─────────────────────────────────────────────────────────────────────────
 
   void _handleHardReset() {
     showDialog(
@@ -592,24 +167,11 @@ class _CountingScreenState extends State<CountingScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    const Text(
-                      'This action will:',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: _textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    _buildBulletPoint('Delete all stored control unit data'),
+                    _buildBulletPoint('Delete all stored vote counts'),
                     const SizedBox(height: 4),
-                    _buildBulletPoint(
-                      'Reset displayed and pending counts to zero',
-                    ),
+                    _buildBulletPoint('Reset cumulative totals to zero'),
                     const SizedBox(height: 4),
-                    _buildBulletPoint(
-                      'Allow fresh counting to begin from the first CU',
-                    ),
+                    _buildBulletPoint('Clear all CU data from the database'),
                   ],
                 ),
               ),
@@ -641,7 +203,8 @@ class _CountingScreenState extends State<CountingScreen> {
                     child: ElevatedButton(
                       onPressed: () async {
                         Navigator.pop(context);
-                        await _performHardReset();
+                        await _coordinator.hardReset();
+                        if (mounted) setState(() {});
                       },
                       style: ElevatedButton.styleFrom(
                         backgroundColor: _error,
@@ -670,96 +233,29 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  Future<void> _performHardReset() async {
-    try {
-      await _database.hardReset();
-      if (!mounted) return;
-      setState(() {
-        _pendingRound = 0;
-        _receivingRound = 1;
-        _currentCuLiveVotes.clear();
-        _candidateNames.clear();
-        _cumulativeData.clear();
-        _currentCandidateName = null;
-        _currentCandidateVotes = null;
-        _currentCuPreDataLines.clear();
-        _currentCuCandidatesCount = 0;
-        _currentCuTotalPolledVotes = 0;
-        _currentCuTotalPolledCounted = false;
-        _totalPolledVotes = 0;
-        _cuId = null;
-        _cuIp = null;
-        _currentCuSerial = null;
-        _currentCuConnectedAt = null;
-        _currentCuPollDate = null;
-        _currentCuConstituency = null;
-        _currentCuBoothNo = null;
-        _currentCuDataComplete = false;
-        _waitingForNextCu = false;
-        _requestingNextCu = false;
-        _cuConnected = false;
-        _lastDataReceivedTime = null;
-        _cuReceiving.clear();
-      });
-      _receiveBuffer = '';
-
-      // Hard reset must return to the counting-screen selection page.
-      // The CountingScreen is intentionally disposed here. When the user
-      // selects it again, initState() creates a fresh socket and sends TEXT.
-      await _disconnectFromCu(updateUi: false);
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
-    } catch (e) {
-      debugPrint('Hard reset error: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Hard reset failed: $e',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            backgroundColor: _error,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-          ),
-        );
-      }
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Export
-  // ═══════════════════════════════════════════════════════════════════════════
-
   Future<void> _handleExportData() async {
     try {
       final allData = await _database.getAllDataForExport();
       if (allData.isEmpty) {
-        if (mounted) {
-          _showExportDialog(
-            icon: Icons.warning_amber_rounded,
-            iconColor: const Color(0xFFD97706),
-            iconBgColor: const Color(0xFFFEF3C7),
-            title: 'No Data Available',
-            description: 'There is no voting data available to export.',
-          );
-        }
+        _showInfoDialog(
+          icon: Icons.warning_amber_rounded,
+          iconColor: const Color(0xFFD97706),
+          iconBgColor: const Color(0xFFFEF3C7),
+          title: 'No Data Available',
+          description: 'There is no voting data available to export.',
+        );
         return;
       }
 
       List<List<dynamic>> csvData = [
-        ['ID', 'Control Unit', 'Candidate Name', 'Vote Count', 'Received At'],
+        ['CU ID', 'Candidate Name', 'Vote Count', 'Updated At'],
       ];
       for (final row in allData) {
         csvData.add([
-          row.id,
-          row.controlUnitIp,
+          row.cuId,
           row.candidateName,
           row.voteCount,
-          DateFormat('yyyy-MM-dd HH:mm:ss').format(row.receivedTimestamp),
+          DateFormat('yyyy-MM-dd HH:mm:ss').format(row.updatedAt),
         ]);
       }
 
@@ -771,33 +267,37 @@ class _CountingScreenState extends State<CountingScreen> {
       final filePath = p.join(directory.path, 'election_data_$timestamp.csv');
       await File(filePath).writeAsString(csv);
 
-      if (mounted) _showExportSuccessDialog(filePath, allData.length);
-    } catch (e) {
-      debugPrint('Export error: $e');
       if (mounted) {
-        _showExportDialog(
+        _showInfoDialog(
+          icon: Icons.check_circle_rounded,
+          iconColor: _success,
+          iconBgColor: _success.withOpacity(0.15),
+          title: 'Export Successful',
+          description: 'Exported ${allData.length} records to:\n$filePath',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        _showInfoDialog(
           icon: Icons.error_rounded,
           iconColor: _error,
           iconBgColor: _error.withOpacity(0.15),
           title: 'Export Failed',
-          description: 'An error occurred while exporting the data.',
-          errorDetails: '$e',
+          description: '$e',
         );
       }
     }
   }
 
-  void _showExportDialog({
+  void _showInfoDialog({
     required IconData icon,
     required Color iconColor,
     required Color iconBgColor,
     required String title,
     required String description,
-    String? errorDetails,
   }) {
     showDialog(
       context: context,
-      barrierDismissible: false,
       builder: (context) => Dialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         backgroundColor: _white,
@@ -823,7 +323,6 @@ class _CountingScreenState extends State<CountingScreen> {
                   fontSize: 20,
                   fontWeight: FontWeight.w800,
                   color: _textPrimary,
-                  letterSpacing: -0.3,
                 ),
               ),
               const SizedBox(height: 12),
@@ -836,40 +335,6 @@ class _CountingScreenState extends State<CountingScreen> {
                   height: 1.5,
                 ),
               ),
-              if (errorDetails != null) ...[
-                const SizedBox(height: 16),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: _error.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: _error.withOpacity(0.3)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Error Details:',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: _error,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        errorDetails,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: _error.withOpacity(0.8),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
               const SizedBox(height: 24),
               SizedBox(
                 width: double.infinity,
@@ -897,145 +362,888 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  void _showExportSuccessDialog(String filePath, int recordCount) {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        backgroundColor: _white,
-        child: Container(
-          width: 450,
-          padding: const EdgeInsets.all(28),
+  // ─────────────────────────────────────────────────────────────────────────
+  // Build
+  // ─────────────────────────────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: _bgPrimary,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 60,
-                height: 60,
-                decoration: BoxDecoration(
-                  color: _success.withOpacity(0.15),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  Icons.check_circle_rounded,
-                  color: _success,
-                  size: 36,
-                ),
-              ),
-              const SizedBox(height: 20),
-              const Text(
-                'Export Successful',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  color: _textPrimary,
-                  letterSpacing: -0.3,
-                ),
-              ),
+              _buildHeaderPanel(),
               const SizedBox(height: 12),
-              const Text(
-                'Your election data has been successfully exported to a CSV file.',
+              if (_serverError != null)
+                _buildErrorBanner(_serverError!)
+              else
+                Expanded(child: _buildMainContent()),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Header
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildHeaderPanel() {
+    final connectedCUs = AppConfig.cuIds
+        .where((id) => _coordinator.cuConnected[id] == true)
+        .length;
+    final displayCount = _coordinator.connectedDisplayCount;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [_primary, _primaryDark],
+        ),
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [
+          BoxShadow(
+            color: _primary.withOpacity(0.3),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.how_to_vote_rounded, color: _white, size: 22),
+          const SizedBox(width: 10),
+          const Text(
+            'Result Display System',
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              color: _white,
+              letterSpacing: -0.5,
+            ),
+          ),
+          const SizedBox(width: 16),
+          // Server status.
+          _buildStatusChip(
+            _serverStarted ? 'SERVER ACTIVE' : 'STARTING...',
+            _serverStarted ? _success : const Color(0xFFF59E0B),
+          ),
+          const SizedBox(width: 10),
+          _buildStatusChip('CU: $connectedCUs/${AppConfig.totalCUs}',
+              connectedCUs > 0 ? _success : _error),
+          const SizedBox(width: 10),
+          _buildStatusChip('DISPLAYS: $displayCount/2',
+              displayCount > 0 ? _success : const Color(0xFFF59E0B)),
+          const Spacer(),
+          // CU indicator dots.
+          ...AppConfig.cuIds.asMap().entries.map((e) {
+            final connected = _coordinator.cuConnected[e.value] == true;
+            return Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: _buildCuDot(e.value, connected, _cuColors[e.key]),
+            );
+          }),
+          const SizedBox(width: 12),
+          Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
+          const SizedBox(width: 12),
+          _buildIconButton(Icons.download_rounded, _handleExportData),
+          const SizedBox(width: 8),
+          _buildIconButton(Icons.restart_alt_rounded, _handleHardReset,
+              color: _error.withOpacity(0.8)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatusChip(String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.18),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withOpacity(0.5)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: color.withOpacity(0.6),
+                  blurRadius: 4,
+                  spreadRadius: 1,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              color: color,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCuDot(String cuId, bool connected, Color accentColor) {
+    return Tooltip(
+      message: '$cuId: ${connected ? "Connected" : "Offline"}',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: connected
+              ? accentColor.withOpacity(0.2)
+              : _white.withOpacity(0.06),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: connected ? accentColor.withOpacity(0.6) : _white.withOpacity(0.15),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                color: connected ? accentColor : _white.withOpacity(0.3),
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              cuId,
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+                color: connected ? accentColor : _white.withOpacity(0.4),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildIconButton(
+    IconData icon,
+    VoidCallback onPressed, {
+    Color? color,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.all(9),
+          decoration: BoxDecoration(
+            color: color ?? _white.withOpacity(0.15),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: _white.withOpacity(0.25)),
+          ),
+          child: Icon(icon, color: _white, size: 18),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildErrorBanner(String error) {
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _error.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _error.withOpacity(0.4)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.error_outline, color: _error),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Server error: $error',
+              style: const TextStyle(color: _error, fontWeight: FontWeight.w600),
+            ),
+          ),
+          TextButton(
+            onPressed: _startSystem,
+            child: const Text('Retry'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Main content: 3-column layout
+  //   [CU1 | CU2] | [CU3 | CU4] | [Cumulative Totals]
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildMainContent() {
+    final candidates = _coordinator.candidateNames;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Left group: CU1 + CU2
+        Expanded(
+          flex: 2,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: _buildCuGroupPanel(
+              groupLabel: 'Display 1',
+              cuIds: AppConfig.display1CUs,
+              candidates: candidates,
+            ),
+          ),
+        ),
+        // Center group: CU3 + CU4
+        Expanded(
+          flex: 2,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 3),
+            child: _buildCuGroupPanel(
+              groupLabel: 'Display 2',
+              cuIds: AppConfig.display2CUs,
+              candidates: candidates,
+            ),
+          ),
+        ),
+        // Right: Cumulative totals panel
+        Expanded(
+          flex: 2,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: _buildCumulativeTotalsPanel(candidates),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // CU Group Panel (shows 2 CUs side by side)
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildCuGroupPanel({
+    required String groupLabel,
+    required List<String> cuIds,
+    required List<String> candidates,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _primary, width: 2.5),
+        boxShadow: [
+          BoxShadow(
+            color: _primary.withOpacity(0.12),
+            blurRadius: 20,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Column(
+        children: [
+          // Group header.
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: const BoxDecoration(
+              color: _primary,
+              borderRadius: BorderRadius.only(
+                topLeft: Radius.circular(9),
+                topRight: Radius.circular(9),
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.monitor, color: _white, size: 15),
+                const SizedBox(width: 6),
+                Text(
+                  groupLabel,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: _white,
+                    letterSpacing: 0.3,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ...cuIds.asMap().entries.map((e) {
+                  final cuId = e.value;
+                  final colorIdx = AppConfig.cuIds.indexOf(cuId);
+                  final color = colorIdx >= 0 ? _cuColors[colorIdx] : _white;
+                  final connected = _coordinator.cuConnected[cuId] == true;
+                  return Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: _buildMiniCuBadge(cuId, connected, color),
+                  );
+                }),
+              ],
+            ),
+          ),
+
+          // Column headers: #, Candidate, CU-A, CU-B.
+          _buildGroupColumnHeaders(cuIds),
+
+          // Candidate rows.
+          Expanded(
+            child: candidates.isEmpty
+                ? _buildEmptyState('Waiting for data...', Icons.hourglass_empty_rounded)
+                : ListView.builder(
+                    padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 6),
+                    itemCount: candidates.length,
+                    itemBuilder: (context, index) {
+                      final name = candidates[index];
+                      return _buildGroupCandidateRow(name, cuIds, index);
+                    },
+                  ),
+          ),
+
+          // Footer totals row.
+          _buildGroupFooter(cuIds),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMiniCuBadge(String cuId, bool connected, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: connected ? color.withOpacity(0.25) : _white.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: connected ? color.withOpacity(0.6) : _white.withOpacity(0.2),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 5,
+            height: 5,
+            decoration: BoxDecoration(
+              color: connected ? color : _white.withOpacity(0.35),
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 3),
+          Text(
+            cuId,
+            style: TextStyle(
+              fontSize: 9,
+              fontWeight: FontWeight.w800,
+              color: connected ? color : _white.withOpacity(0.45),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGroupColumnHeaders(List<String> cuIds) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: const BoxDecoration(
+        color: _headerLight,
+        border: Border(bottom: BorderSide(color: _border, width: 1)),
+      ),
+      child: Row(
+        children: [
+          const SizedBox(
+            width: 28,
+            child: Text(
+              '#',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: _primary,
+              ),
+            ),
+          ),
+          const Expanded(
+            child: Text(
+              'Candidate',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: _primary,
+              ),
+            ),
+          ),
+          ...cuIds.asMap().entries.map((e) {
+            final colorIdx = AppConfig.cuIds.indexOf(e.value);
+            final color = colorIdx >= 0 ? _cuColors[colorIdx] : _primary;
+            return SizedBox(
+              width: 70,
+              child: Text(
+                e.value,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  color: color,
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGroupCandidateRow(
+    String name,
+    List<String> cuIds,
+    int index,
+  ) {
+    final animCtrl = _countAnimations[name];
+
+    Widget countWidget(String cuId) {
+      final colorIdx = AppConfig.cuIds.indexOf(cuId);
+      final color = colorIdx >= 0 ? _cuColors[colorIdx] : _primary;
+      final count = _coordinator.cuCounts[cuId]?[name] ?? 0;
+
+      return SizedBox(
+        width: 70,
+        child: Center(
+          child: AnimatedBuilder(
+            animation: animCtrl ?? kAlwaysDismissedAnimation,
+            builder: (context, child) {
+              final flash = animCtrl != null
+                  ? (1 - animCtrl.value).clamp(0.0, 1.0)
+                  : 0.0;
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                  color: Color.lerp(
+                    color.withOpacity(0.12),
+                    color.withOpacity(0.35),
+                    flash,
+                  ),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  '$count',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w900,
+                    color: color,
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+      decoration: BoxDecoration(
+        color: index.isEven ? _bgCardAlt.withOpacity(0.5) : Colors.transparent,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 28,
+            child: Text(
+              '${index + 1}.',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: _textMuted,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              name,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: _textPrimary,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          ...cuIds.map(countWidget),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGroupFooter(List<String> cuIds) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: const BoxDecoration(
+        color: _headerLight,
+        borderRadius: BorderRadius.only(
+          bottomLeft: Radius.circular(9),
+          bottomRight: Radius.circular(9),
+        ),
+        border: Border(top: BorderSide(color: _border, width: 1)),
+      ),
+      child: Row(
+        children: [
+          const SizedBox(width: 28),
+          const Expanded(
+            child: Text(
+              'TOTAL VOTES',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: _primary,
+                letterSpacing: 0.3,
+              ),
+            ),
+          ),
+          ...cuIds.asMap().entries.map((e) {
+            final cuId = e.value;
+            final colorIdx = AppConfig.cuIds.indexOf(cuId);
+            final color = colorIdx >= 0 ? _cuColors[colorIdx] : _primary;
+            final total = (_coordinator.cuCounts[cuId] ?? {})
+                .values
+                .fold<int>(0, (a, b) => a + b);
+            return SizedBox(
+              width: 70,
+              child: Text(
+                '$total',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 14,
-                  color: _textSecondary,
-                  height: 1.5,
+                  fontWeight: FontWeight.w900,
+                  color: color,
                 ),
               ),
-              const SizedBox(height: 16),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: _primarySofter,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: _border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'File Location:',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: _textMuted,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      filePath,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: _primary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: _primarySofter,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: _border),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'Total Records Exported:',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: _textSecondary,
-                      ),
-                    ),
-                    Text(
-                      '$recordCount',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        color: _primary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () => Navigator.pop(context),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _primary,
-                    foregroundColor: _white,
-                    elevation: 0,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  child: const Text(
-                    'OK',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
+            );
+          }),
+        ],
       ),
     );
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
+  // ─────────────────────────────────────────────────────────────────────────
+  // Cumulative Totals Panel
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildCumulativeTotalsPanel(List<String> candidates) {
+    final grandTotal = _coordinator.candidateTotals.values
+        .fold<int>(0, (a, b) => a + b);
+
+    // Sort by total votes descending for the totals panel.
+    final sorted = List<String>.from(candidates)
+      ..sort((a, b) =>
+          (_coordinator.candidateTotals[b] ?? 0)
+              .compareTo(_coordinator.candidateTotals[a] ?? 0));
+
+    return Container(
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _primaryLight, width: 2.5),
+        boxShadow: [
+          BoxShadow(
+            color: _primaryLight.withOpacity(0.18),
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+            spreadRadius: 2,
+          ),
+        ],
+      ),
+      child: Column(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                colors: [_primaryLight, _primary],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.only(
+                topLeft: Radius.circular(9),
+                topRight: Radius.circular(9),
+              ),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.bar_chart_rounded, color: _white, size: 16),
+                const SizedBox(width: 6),
+                const Expanded(
+                  child: Text(
+                    'Cumulative Totals (All 4 CUs)',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: _white,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: _white.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'GRAND TOTAL: $grandTotal',
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: _white,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Column headers.
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: const BoxDecoration(
+              color: _headerLight,
+              border: Border(bottom: BorderSide(color: _border, width: 1)),
+            ),
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 28,
+                  child: Text(
+                    '#',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _primary,
+                    ),
+                  ),
+                ),
+                const Expanded(
+                  child: Text(
+                    'Candidate',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _primary,
+                    ),
+                  ),
+                ),
+                const SizedBox(
+                  width: 90,
+                  child: Text(
+                    'Total Votes',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _primary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Sorted candidate rows.
+          Expanded(
+            child: sorted.isEmpty
+                ? _buildEmptyState(
+                    'Waiting for data...',
+                    Icons.hourglass_empty_rounded,
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.symmetric(
+                        vertical: 4, horizontal: 6),
+                    itemCount: sorted.length,
+                    itemBuilder: (context, index) {
+                      final name = sorted[index];
+                      final total =
+                          _coordinator.candidateTotals[name] ?? 0;
+                      final maxTotal = sorted.isNotEmpty
+                          ? (_coordinator.candidateTotals[sorted[0]] ?? 1)
+                          : 1;
+                      final pct =
+                          maxTotal > 0 ? total / maxTotal : 0.0;
+                      return _buildTotalRow(name, total, pct, index);
+                    },
+                  ),
+          ),
+
+          // Footer: grand total.
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            decoration: const BoxDecoration(
+              color: _headerLight,
+              borderRadius: BorderRadius.only(
+                bottomLeft: Radius.circular(9),
+                bottomRight: Radius.circular(9),
+              ),
+              border: Border(top: BorderSide(color: _border, width: 1)),
+            ),
+            child: Row(
+              children: [
+                const SizedBox(width: 28),
+                const Expanded(
+                  child: Text(
+                    'GRAND TOTAL',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: _primary,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 90,
+                  child: Text(
+                    '$grandTotal',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w900,
+                      color: _primary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTotalRow(
+    String name,
+    int total,
+    double barPercent,
+    int index,
+  ) {
+    final animCtrl = _countAnimations[name];
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+      decoration: BoxDecoration(
+        color: index.isEven ? _bgCardAlt.withOpacity(0.5) : Colors.transparent,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 28,
+            child: Text(
+              '${index + 1}.',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: _textMuted,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: _textPrimary,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 3),
+                // Progress bar.
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: barPercent.clamp(0.0, 1.0),
+                    backgroundColor: _primary.withOpacity(0.08),
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      _primaryLight.withOpacity(0.7),
+                    ),
+                    minHeight: 4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            width: 90,
+            child: Center(
+              child: AnimatedBuilder(
+                animation: animCtrl ?? kAlwaysDismissedAnimation,
+                builder: (context, child) {
+                  final flash = animCtrl != null
+                      ? (1 - animCtrl.value).clamp(0.0, 1.0)
+                      : 0.0;
+                  return Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Color.lerp(
+                        _primaryLight.withOpacity(0.1),
+                        _primaryLight.withOpacity(0.3),
+                        flash,
+                      ),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: _primaryLight.withOpacity(0.25),
+                      ),
+                    ),
+                    child: Text(
+                      '$total',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        color: _primary,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
   // Shared helpers
-  // ═══════════════════════════════════════════════════════════════════════════
+  // ─────────────────────────────────────────────────────────────────────────
 
   Widget _buildBulletPoint(String text) {
     return Row(
@@ -1065,814 +1273,12 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  void _enqueueLiveItem(String primary, [String? secondary]) {
-    if (!mounted) return;
-    _liveDisplayQueue.add(_LiveItem(primary, secondary));
-    // Start advancing only when the timer is idle.
-    if (_liveDisplayTimer == null || !_liveDisplayTimer!.isActive) {
-      _advanceLiveDisplay();
-    }
-  }
-
-  void _advanceLiveDisplay() {
-    _liveDisplayTimer?.cancel();
-    if (!mounted) return;
-    if (_liveDisplayQueue.isNotEmpty) {
-      setState(() => _currentLiveItem = _liveDisplayQueue.removeFirst());
-      // Show each item for 2.5 seconds then move to the next.
-      _liveDisplayTimer = Timer(
-        const Duration(milliseconds: 2500),
-        _advanceLiveDisplay,
-      );
-    }
-    // If queue is empty the last item stays visible — no clearing.
-  }
-
-  @override
-  void dispose() {
-    _liveDisplayTimer?.cancel();
-    _cuSocketSub?.cancel();
-    _cuSocket?.destroy();
-    _database.close();
-    super.dispose();
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Build
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: _bgPrimary,
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            children: [
-              _buildHeaderPanel(),
-              const SizedBox(height: 12),
-              Expanded(child: _buildMainContent()),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Header panel
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  Widget _buildHeaderPanel() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [_primary, _primaryDark],
-        ),
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: [
-          BoxShadow(
-            color: _primary.withOpacity(0.3),
-            blurRadius: 20,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          const Text(
-            'Result Display System',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              color: _white,
-              letterSpacing: -0.5,
-            ),
-          ),
-          const SizedBox(width: 12),
-          // LIVE/OFFLINE indicator
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: _success.withOpacity(0.2),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: _success.withOpacity(0.5)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    color: _cuConnected ? _success : _error,
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: (_cuConnected ? _success : _error).withOpacity(
-                          0.6,
-                        ),
-                        blurRadius: 5,
-                        spreadRadius: 1,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  _cuConnected ? 'LIVE' : 'OFFLINE',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    color: _cuConnected ? _success : _error,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 20),
-          Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
-          const SizedBox(width: 16),
-          _buildLabeledValue('AC/AS No.', _acAsNumber),
-          const SizedBox(width: 16),
-          Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
-          const SizedBox(width: 16),
-          _buildLabeledValue('PC No.', _pcNumber),
-          const Spacer(),
-          if (_currentCuSerial != null) ...[
-            _buildStatChip('CU', _currentCuSerial!),
-            const SizedBox(width: 8),
-          ],
-          _buildStatChip('Total Polled Votes', '$_totalPolledVotes'),
-          const SizedBox(width: 8),
-          Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
-          const SizedBox(width: 12),
-          if (_currentCuDataComplete) ...[
-            _buildActionButton(
-              'Receive Next CU Data',
-              Icons.skip_next_rounded,
-              _requestNextCu,
-              color: _primaryLight.withOpacity(0.85),
-            ),
-            const SizedBox(width: 8),
-          ],
-          _buildActionButton(
-            'Hard Reset',
-            Icons.restart_alt_rounded,
-            _handleHardReset,
-            color: _error.withOpacity(0.7),
-          ),
-          const SizedBox(width: 8),
-          _buildIconButton(Icons.download_rounded, _handleExportData),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLabeledValue(String label, String value) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w600,
-            color: _white.withOpacity(0.6),
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w900,
-            color: _white,
-            letterSpacing: 0.5,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildStatChip(String label, String value) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: _white,
-        borderRadius: BorderRadius.circular(10),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.1),
-            blurRadius: 6,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '$label:',
-            style: const TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-              color: _textSecondary,
-            ),
-          ),
-          const SizedBox(width: 5),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w900,
-              color: _primary,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildActionButton(
-    String label,
-    IconData icon,
-    VoidCallback onPressed, {
-    Color? color,
-  }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onPressed,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(
-            color: color ?? _white.withOpacity(0.15),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: _white.withOpacity(0.25)),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, color: _white, size: 15),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: _white,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildIconButton(IconData icon, VoidCallback onPressed) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onPressed,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          padding: const EdgeInsets.all(9),
-          decoration: BoxDecoration(
-            color: _white.withOpacity(0.15),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: _white.withOpacity(0.25)),
-          ),
-          child: Icon(icon, color: _white, size: 18),
-        ),
-      ),
-    );
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Main content — 50/50 split
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  Widget _buildMainContent() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: _buildCandidateListCard(),
-          ),
-        ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: _buildCuResultCard(),
-          ),
-        ),
-      ],
-    );
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // LEFT panel: all candidates received from the CU, in CU transmission order
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  Widget _buildCandidateListCard() {
-    return Container(
-      decoration: BoxDecoration(
-        color: _bgCard,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _primary, width: 2.5),
-        boxShadow: [
-          BoxShadow(
-            color: _primary.withOpacity(0.15),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
-            spreadRadius: 2,
-          ),
-          BoxShadow(
-            color: Colors.black.withOpacity(0.08),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            decoration: const BoxDecoration(
-              color: _primary,
-              borderRadius: BorderRadius.only(
-                topLeft: Radius.circular(9),
-                topRight: Radius.circular(9),
-              ),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Text(
-                  'Candidate Results',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: _white,
-                    letterSpacing: 0.2,
-                  ),
-                ),
-                if (_currentCuSerial != null) ...[
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _white.withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      'CU: $_currentCuSerial',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: _white,
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: const BoxDecoration(
-              color: _headerLight,
-              border: Border(bottom: BorderSide(color: _border, width: 1)),
-            ),
-            child: Row(
-              children: [
-                const SizedBox(
-                  width: 40,
-                  child: Text(
-                    '#',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: _primary,
-                    ),
-                  ),
-                ),
-                const Expanded(
-                  child: Text(
-                    'Candidate',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: _primary,
-                    ),
-                  ),
-                ),
-                const SizedBox(
-                  width: 110,
-                  child: Text(
-                    'Current CU',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: _primary,
-                    ),
-                  ),
-                ),
-                const SizedBox(
-                  width: 130,
-                  child: Text(
-                    'Cumulative',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: _primary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: _candidateNames.isEmpty
-                ? _buildEmptyState(
-                    'Waiting for CU data...',
-                    Icons.hourglass_empty_rounded,
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 4,
-                      horizontal: 8,
-                    ),
-                    itemCount: _candidateNames.length,
-                    itemBuilder: (context, index) {
-                      final name = _candidateNames[index];
-                      return _buildCandidateListRow(
-                        name,
-                        _currentCuLiveVotes[name] ?? 0,
-                        _cumulativeData[name] ?? 0,
-                        index,
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCandidateListRow(
-    String name,
-    int currentVotes,
-    int cumulativeVotes,
-    int index,
-  ) {
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 3),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-      decoration: BoxDecoration(
-        color: index.isEven ? _bgCardAlt.withOpacity(0.6) : Colors.transparent,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 40,
-            child: Text(
-              '${index + 1}.',
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: _textMuted,
-              ),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              name,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: _textPrimary,
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          SizedBox(
-            width: 110,
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: _primary.withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  '$currentVotes',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w900,
-                    color: _primary,
-                  ),
-                ),
-              ),
-            ),
-          ),
-          SizedBox(
-            width: 130,
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: _primaryLight.withOpacity(0.10),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: _primaryLight.withOpacity(0.22)),
-                ),
-                child: Text(
-                  '$cumulativeVotes',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w900,
-                    color: _primary,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // RIGHT panel: ONLY the candidate currently being received
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  Widget _buildCuResultCard() {
-    return Container(
-      decoration: BoxDecoration(
-        color: _bgCard,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: _cuConnected ? _primary.withOpacity(0.6) : _border,
-          width: _cuConnected ? 2 : 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: _cuConnected
-                ? _primary.withOpacity(0.12)
-                : Colors.black.withOpacity(0.05),
-            blurRadius: 20,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            decoration: BoxDecoration(
-              color: _cuConnected ? _primary : _primarySoft,
-              borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(9),
-                topRight: Radius.circular(9),
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.device_hub_rounded,
-                  size: 15,
-                  color: _cuConnected
-                      ? _white.withOpacity(0.8)
-                      : _textSecondary,
-                ),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    _currentCuSerial != null
-                        ? 'Control Unit: $_currentCuSerial'
-                        : 'Control Unit: Waiting...',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: _cuConnected ? _white : _textSecondary,
-                      letterSpacing: 0.2,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                if (_currentCuDataComplete)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _success.withOpacity(0.25),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Text(
-                      'COMPLETE',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        color: _success,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: _currentLiveItem == null
-                ? _buildWaitingState()
-                : _buildLiveItemDisplay(_currentLiveItem!),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLiveItemDisplay(_LiveItem item) {
-    final bool isVoteItem = item.secondary != null;
-
-    // Vote items already arrive as two separately styled values:
-    // candidate name on top and vote count below.
-    if (isVoteItem) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                item.primary,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 52,
-                  fontWeight: FontWeight.w900,
-                  color: _textPrimary,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              const SizedBox(height: 24),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 36,
-                  vertical: 20,
-                ),
-                decoration: BoxDecoration(
-                  color: _primary.withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: _primary.withOpacity(0.25),
-                    width: 2,
-                  ),
-                ),
-                child: Text(
-                  item.secondary!,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 46,
-                    fontWeight: FontWeight.w900,
-                    color: _primary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    // Metadata is received in the form:
-    //   KEY,VALUE
-    //
-    // Display it as:
-    //   KEY
-    //   VALUE
-    //
-    // Both lines intentionally use exactly the same typography and alignment.
-    final commaIndex = item.primary.indexOf(',');
-    final bool hasMetadataValue =
-        commaIndex > 0 && commaIndex < item.primary.length - 1;
-
-    if (hasMetadataValue) {
-      final String topValue = item.primary.substring(0, commaIndex).trim();
-      final String bottomValue = item.primary.substring(commaIndex + 1).trim();
-
-      const metadataStyle = TextStyle(
-        fontSize: 36,
-        fontWeight: FontWeight.w900,
-        color: _textPrimary,
-        letterSpacing: 0.5,
-        height: 1.15,
-      );
-
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(topValue, textAlign: TextAlign.center, style: metadataStyle),
-              const SizedBox(height: 8),
-              Text(
-                bottomValue,
-                textAlign: TextAlign.center,
-                style: metadataStyle,
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    // Fallback for a normal single-line live item.
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24),
-        child: Text(
-          item.primary,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontSize: 36,
-            fontWeight: FontWeight.w900,
-            color: _textPrimary,
-            letterSpacing: 0.5,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildWaitingState() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            _cuConnected
-                ? Icons.hourglass_top_rounded
-                : Icons.device_hub_rounded,
-            size: 52,
-            color: _textMuted.withOpacity(0.35),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            _cuConnected
-                ? (_waitingForNextCu
-                      ? 'Current CU data complete. Press Receive Next CU Data.'
-                      : (_currentCuSerial != null
-                            ? 'Waiting for current CU data...'
-                            : 'Connected. Waiting for CU to send data...'))
-                : 'Connecting to CU...',
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 14,
-              color: _textMuted,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildEmptyState(String message, IconData icon) {
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(icon, size: 36, color: _textMuted.withOpacity(0.5)),
+          Icon(icon, size: 36, color: _textMuted.withOpacity(0.4)),
           const SizedBox(height: 12),
           Text(
             message,

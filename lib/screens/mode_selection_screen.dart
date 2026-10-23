@@ -1,28 +1,17 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'counting_screen.dart';
+import '../app_config.dart';
 
 class ModeSelectionScreen extends StatelessWidget {
   const ModeSelectionScreen({Key? key}) : super(key: key);
 
-  // ============== MATCHING THEME FROM COUNTING SCREEN ==============
   static const Color _primary = Color(0xFF1A1A42);
-  static const Color _primaryLight = Color(0xFF3D3D7A);
   static const Color _primaryDark = Color(0xFF12122E);
-  static const Color _primarySoft = Color(0xFFE8E8F0);
-  static const Color _primarySofter = Color(0xFFF5F5F9);
-
   static const Color _white = Color(0xFFFFFFFF);
-  static const Color _bgPrimary = Color(0xFFF8F9FC);
-
   static const Color _textPrimary = Color(0xFF0F0F24);
   static const Color _textSecondary = Color(0xFF3A3A5C);
-  static const Color _textMuted = Color(0xFF6E6E8A);
-
   static const Color _border = Color(0xFFDCDCE8);
-
-  static const Color _success = Color(0xFF10B981);
   static const Color _accent = Color(0xFF6366F1);
-  // ==================================================================
 
   @override
   Widget build(BuildContext context) {
@@ -39,14 +28,17 @@ class ModeSelectionScreen extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              // Logo/Icon
+              // Logo.
               Container(
                 width: 80,
                 height: 80,
                 decoration: BoxDecoration(
                   color: _white.withOpacity(0.15),
                   shape: BoxShape.circle,
-                  border: Border.all(color: _white.withOpacity(0.25), width: 2),
+                  border: Border.all(
+                    color: _white.withOpacity(0.25),
+                    width: 2,
+                  ),
                 ),
                 child: const Icon(
                   Icons.how_to_vote_rounded,
@@ -56,7 +48,6 @@ class ModeSelectionScreen extends StatelessWidget {
               ),
               const SizedBox(height: 24),
 
-              // Title
               const Text(
                 'Result Display System',
                 style: TextStyle(
@@ -66,25 +57,51 @@ class ModeSelectionScreen extends StatelessWidget {
                   letterSpacing: -0.5,
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
 
-              // Subtitle
               Text(
-                'Election Counting Display',
+                'Centralized 4-CU Election Counting Display',
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w500,
                   color: _white.withOpacity(0.7),
                 ),
               ),
-              const SizedBox(height: 60),
+              const SizedBox(height: 40),
 
-              // Single mode card
+              // System info chips.
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  _buildInfoChip(
+                    Icons.device_hub_rounded,
+                    '${AppConfig.totalCUs} Control Units',
+                  ),
+                  _buildInfoChip(
+                    Icons.monitor,
+                    '${AppConfig.displayIps.length} Display Systems',
+                  ),
+                  _buildInfoChip(
+                    Icons.lan_rounded,
+                    'CUs: ${AppConfig.cuIps.join(", ")}',
+                  ),
+                  _buildInfoChip(
+                    Icons.cast_rounded,
+                    'Displays: ${AppConfig.displayIps.join(", ")}',
+                  ),
+                ],
+              ),
+              const SizedBox(height: 40),
+
               _buildModeCard(
                 context,
                 title: 'Counting Screen',
                 description:
-                    'View real-time counting results, candidate-wise cumulative data, and CU round data with one-round delay display',
+                    'Master connects to all CUs & displays. '
+                    'Sending "${AppConfig.cuTriggerMessage}" triggers counting on all CUs. '
+                    'Displays 1 & 2 show CU1+CU2 and CU3+CU4 respectively.',
                 icon: Icons.poll_rounded,
                 accentColor: _accent,
                 onTap: () {
@@ -99,9 +116,8 @@ class ModeSelectionScreen extends StatelessWidget {
 
               const SizedBox(height: 60),
 
-              // Footer
               Text(
-                'Â© 2026 Bharat Electronics Limited',
+                '© 2026 Bharat Electronics Limited',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w500,
@@ -111,6 +127,32 @@ class ModeSelectionScreen extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildInfoChip(IconData icon, String label) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: _white.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: _white.withOpacity(0.2)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: _white.withOpacity(0.8)),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: _white.withOpacity(0.85),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -128,7 +170,7 @@ class ModeSelectionScreen extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          width: 400,
+          width: 480,
           padding: const EdgeInsets.all(32),
           decoration: BoxDecoration(
             color: _white,
@@ -150,25 +192,21 @@ class ModeSelectionScreen extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Icon Container
               Container(
                 width: 90,
                 height: 90,
                 decoration: BoxDecoration(
                   color: accentColor.withOpacity(0.1),
                   shape: BoxShape.circle,
-                  border:
-                      Border.all(color: accentColor.withOpacity(0.2), width: 2),
+                  border: Border.all(
+                    color: accentColor.withOpacity(0.2),
+                    width: 2,
+                  ),
                 ),
-                child: Icon(
-                  icon,
-                  size: 45,
-                  color: accentColor,
-                ),
+                child: Icon(icon, size: 45, color: accentColor),
               ),
-              const SizedBox(height: 28),
+              const SizedBox(height: 24),
 
-              // Title
               Text(
                 title,
                 style: const TextStyle(
@@ -178,9 +216,8 @@ class ModeSelectionScreen extends StatelessWidget {
                   letterSpacing: -0.3,
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
 
-              // Description
               Text(
                 description,
                 textAlign: TextAlign.center,
@@ -191,9 +228,8 @@ class ModeSelectionScreen extends StatelessWidget {
                   height: 1.5,
                 ),
               ),
-              const SizedBox(height: 28),
+              const SizedBox(height: 24),
 
-              // Button
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(vertical: 14),

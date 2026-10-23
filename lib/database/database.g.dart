@@ -22,23 +22,29 @@ class $ControlUnitsTable extends ControlUnits
       'PRIMARY KEY AUTOINCREMENT',
     ),
   );
-  static const VerificationMeta _controlUnitIpMeta = const VerificationMeta(
-    'controlUnitIp',
-  );
+  static const VerificationMeta _cuIdMeta = const VerificationMeta('cuId');
   @override
-  late final GeneratedColumn<String> controlUnitIp = GeneratedColumn<String>(
-    'control_unit_ip',
+  late final GeneratedColumn<String> cuId = GeneratedColumn<String>(
+    'cu_id',
     aliasedName,
     false,
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
-  static const VerificationMeta _controlUnitPortMeta = const VerificationMeta(
-    'controlUnitPort',
-  );
+  static const VerificationMeta _cuIpMeta = const VerificationMeta('cuIp');
   @override
-  late final GeneratedColumn<int> controlUnitPort = GeneratedColumn<int>(
-    'control_unit_port',
+  late final GeneratedColumn<String> cuIp = GeneratedColumn<String>(
+    'cu_ip',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _cuPortMeta = const VerificationMeta('cuPort');
+  @override
+  late final GeneratedColumn<int> cuPort = GeneratedColumn<int>(
+    'cu_port',
     aliasedName,
     false,
     type: DriftSqlType.int,
@@ -57,12 +63,12 @@ class $ControlUnitsTable extends ControlUnits
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
-  static const VerificationMeta _totalPolledVotesMeta = const VerificationMeta(
-    'totalPolledVotes',
+  static const VerificationMeta _totalVotesMeta = const VerificationMeta(
+    'totalVotes',
   );
   @override
-  late final GeneratedColumn<int> totalPolledVotes = GeneratedColumn<int>(
-    'total_polled_votes',
+  late final GeneratedColumn<int> totalVotes = GeneratedColumn<int>(
+    'total_votes',
     aliasedName,
     false,
     type: DriftSqlType.int,
@@ -81,11 +87,12 @@ class $ControlUnitsTable extends ControlUnits
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
-  static const VerificationMeta _lastConnectedTimestampMeta =
-      const VerificationMeta('lastConnectedTimestamp');
+  static const VerificationMeta _lastSeenTimestampMeta = const VerificationMeta(
+    'lastSeenTimestamp',
+  );
   @override
-  late final GeneratedColumn<int> lastConnectedTimestamp = GeneratedColumn<int>(
-    'last_connected_timestamp',
+  late final GeneratedColumn<int> lastSeenTimestamp = GeneratedColumn<int>(
+    'last_seen_timestamp',
     aliasedName,
     false,
     type: DriftSqlType.int,
@@ -95,12 +102,13 @@ class $ControlUnitsTable extends ControlUnits
   @override
   List<GeneratedColumn> get $columns => [
     id,
-    controlUnitIp,
-    controlUnitPort,
+    cuId,
+    cuIp,
+    cuPort,
     totalCandidates,
-    totalPolledVotes,
+    totalVotes,
     isConnected,
-    lastConnectedTimestamp,
+    lastSeenTimestamp,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -117,24 +125,24 @@ class $ControlUnitsTable extends ControlUnits
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     }
-    if (data.containsKey('control_unit_ip')) {
+    if (data.containsKey('cu_id')) {
       context.handle(
-        _controlUnitIpMeta,
-        controlUnitIp.isAcceptableOrUnknown(
-          data['control_unit_ip']!,
-          _controlUnitIpMeta,
-        ),
+        _cuIdMeta,
+        cuId.isAcceptableOrUnknown(data['cu_id']!, _cuIdMeta),
       );
     } else if (isInserting) {
-      context.missing(_controlUnitIpMeta);
+      context.missing(_cuIdMeta);
     }
-    if (data.containsKey('control_unit_port')) {
+    if (data.containsKey('cu_ip')) {
       context.handle(
-        _controlUnitPortMeta,
-        controlUnitPort.isAcceptableOrUnknown(
-          data['control_unit_port']!,
-          _controlUnitPortMeta,
-        ),
+        _cuIpMeta,
+        cuIp.isAcceptableOrUnknown(data['cu_ip']!, _cuIpMeta),
+      );
+    }
+    if (data.containsKey('cu_port')) {
+      context.handle(
+        _cuPortMeta,
+        cuPort.isAcceptableOrUnknown(data['cu_port']!, _cuPortMeta),
       );
     }
     if (data.containsKey('total_candidates')) {
@@ -146,13 +154,10 @@ class $ControlUnitsTable extends ControlUnits
         ),
       );
     }
-    if (data.containsKey('total_polled_votes')) {
+    if (data.containsKey('total_votes')) {
       context.handle(
-        _totalPolledVotesMeta,
-        totalPolledVotes.isAcceptableOrUnknown(
-          data['total_polled_votes']!,
-          _totalPolledVotesMeta,
-        ),
+        _totalVotesMeta,
+        totalVotes.isAcceptableOrUnknown(data['total_votes']!, _totalVotesMeta),
       );
     }
     if (data.containsKey('is_connected')) {
@@ -164,12 +169,12 @@ class $ControlUnitsTable extends ControlUnits
         ),
       );
     }
-    if (data.containsKey('last_connected_timestamp')) {
+    if (data.containsKey('last_seen_timestamp')) {
       context.handle(
-        _lastConnectedTimestampMeta,
-        lastConnectedTimestamp.isAcceptableOrUnknown(
-          data['last_connected_timestamp']!,
-          _lastConnectedTimestampMeta,
+        _lastSeenTimestampMeta,
+        lastSeenTimestamp.isAcceptableOrUnknown(
+          data['last_seen_timestamp']!,
+          _lastSeenTimestampMeta,
         ),
       );
     }
@@ -180,7 +185,7 @@ class $ControlUnitsTable extends ControlUnits
   Set<GeneratedColumn> get $primaryKey => {id};
   @override
   List<Set<GeneratedColumn>> get uniqueKeys => [
-    {controlUnitIp},
+    {cuId},
   ];
   @override
   ControlUnit map(Map<String, dynamic> data, {String? tablePrefix}) {
@@ -190,29 +195,33 @@ class $ControlUnitsTable extends ControlUnits
         DriftSqlType.int,
         data['${effectivePrefix}id'],
       )!,
-      controlUnitIp: attachedDatabase.typeMapping.read(
+      cuId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
-        data['${effectivePrefix}control_unit_ip'],
+        data['${effectivePrefix}cu_id'],
       )!,
-      controlUnitPort: attachedDatabase.typeMapping.read(
+      cuIp: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}cu_ip'],
+      )!,
+      cuPort: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
-        data['${effectivePrefix}control_unit_port'],
+        data['${effectivePrefix}cu_port'],
       )!,
       totalCandidates: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}total_candidates'],
       )!,
-      totalPolledVotes: attachedDatabase.typeMapping.read(
+      totalVotes: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
-        data['${effectivePrefix}total_polled_votes'],
+        data['${effectivePrefix}total_votes'],
       )!,
       isConnected: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}is_connected'],
       )!,
-      lastConnectedTimestamp: attachedDatabase.typeMapping.read(
+      lastSeenTimestamp: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
-        data['${effectivePrefix}last_connected_timestamp'],
+        data['${effectivePrefix}last_seen_timestamp'],
       )!,
     );
   }
@@ -225,43 +234,51 @@ class $ControlUnitsTable extends ControlUnits
 
 class ControlUnit extends DataClass implements Insertable<ControlUnit> {
   final int id;
-  final String controlUnitIp;
-  final int controlUnitPort;
+
+  /// Unique CU identifier sent by the Raspberry Pi (e.g., 'CU1').
+  final String cuId;
+  final String cuIp;
+  final int cuPort;
   final int totalCandidates;
-  final int totalPolledVotes;
+  final int totalVotes;
+
+  /// 1 = connected, 0 = disconnected.
   final int isConnected;
-  final int lastConnectedTimestamp;
+  final int lastSeenTimestamp;
   const ControlUnit({
     required this.id,
-    required this.controlUnitIp,
-    required this.controlUnitPort,
+    required this.cuId,
+    required this.cuIp,
+    required this.cuPort,
     required this.totalCandidates,
-    required this.totalPolledVotes,
+    required this.totalVotes,
     required this.isConnected,
-    required this.lastConnectedTimestamp,
+    required this.lastSeenTimestamp,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['id'] = Variable<int>(id);
-    map['control_unit_ip'] = Variable<String>(controlUnitIp);
-    map['control_unit_port'] = Variable<int>(controlUnitPort);
+    map['cu_id'] = Variable<String>(cuId);
+    map['cu_ip'] = Variable<String>(cuIp);
+    map['cu_port'] = Variable<int>(cuPort);
     map['total_candidates'] = Variable<int>(totalCandidates);
-    map['total_polled_votes'] = Variable<int>(totalPolledVotes);
+    map['total_votes'] = Variable<int>(totalVotes);
     map['is_connected'] = Variable<int>(isConnected);
-    map['last_connected_timestamp'] = Variable<int>(lastConnectedTimestamp);
+    map['last_seen_timestamp'] = Variable<int>(lastSeenTimestamp);
     return map;
   }
 
   ControlUnitsCompanion toCompanion(bool nullToAbsent) {
     return ControlUnitsCompanion(
       id: Value(id),
-      controlUnitIp: Value(controlUnitIp),
-      controlUnitPort: Value(controlUnitPort),
+      cuId: Value(cuId),
+      cuIp: Value(cuIp),
+      cuPort: Value(cuPort),
       totalCandidates: Value(totalCandidates),
-      totalPolledVotes: Value(totalPolledVotes),
+      totalVotes: Value(totalVotes),
       isConnected: Value(isConnected),
-      lastConnectedTimestamp: Value(lastConnectedTimestamp),
+      lastSeenTimestamp: Value(lastSeenTimestamp),
     );
   }
 
@@ -272,14 +289,13 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return ControlUnit(
       id: serializer.fromJson<int>(json['id']),
-      controlUnitIp: serializer.fromJson<String>(json['controlUnitIp']),
-      controlUnitPort: serializer.fromJson<int>(json['controlUnitPort']),
+      cuId: serializer.fromJson<String>(json['cuId']),
+      cuIp: serializer.fromJson<String>(json['cuIp']),
+      cuPort: serializer.fromJson<int>(json['cuPort']),
       totalCandidates: serializer.fromJson<int>(json['totalCandidates']),
-      totalPolledVotes: serializer.fromJson<int>(json['totalPolledVotes']),
+      totalVotes: serializer.fromJson<int>(json['totalVotes']),
       isConnected: serializer.fromJson<int>(json['isConnected']),
-      lastConnectedTimestamp: serializer.fromJson<int>(
-        json['lastConnectedTimestamp'],
-      ),
+      lastSeenTimestamp: serializer.fromJson<int>(json['lastSeenTimestamp']),
     );
   }
   @override
@@ -287,54 +303,53 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'id': serializer.toJson<int>(id),
-      'controlUnitIp': serializer.toJson<String>(controlUnitIp),
-      'controlUnitPort': serializer.toJson<int>(controlUnitPort),
+      'cuId': serializer.toJson<String>(cuId),
+      'cuIp': serializer.toJson<String>(cuIp),
+      'cuPort': serializer.toJson<int>(cuPort),
       'totalCandidates': serializer.toJson<int>(totalCandidates),
-      'totalPolledVotes': serializer.toJson<int>(totalPolledVotes),
+      'totalVotes': serializer.toJson<int>(totalVotes),
       'isConnected': serializer.toJson<int>(isConnected),
-      'lastConnectedTimestamp': serializer.toJson<int>(lastConnectedTimestamp),
+      'lastSeenTimestamp': serializer.toJson<int>(lastSeenTimestamp),
     };
   }
 
   ControlUnit copyWith({
     int? id,
-    String? controlUnitIp,
-    int? controlUnitPort,
+    String? cuId,
+    String? cuIp,
+    int? cuPort,
     int? totalCandidates,
-    int? totalPolledVotes,
+    int? totalVotes,
     int? isConnected,
-    int? lastConnectedTimestamp,
+    int? lastSeenTimestamp,
   }) => ControlUnit(
     id: id ?? this.id,
-    controlUnitIp: controlUnitIp ?? this.controlUnitIp,
-    controlUnitPort: controlUnitPort ?? this.controlUnitPort,
+    cuId: cuId ?? this.cuId,
+    cuIp: cuIp ?? this.cuIp,
+    cuPort: cuPort ?? this.cuPort,
     totalCandidates: totalCandidates ?? this.totalCandidates,
-    totalPolledVotes: totalPolledVotes ?? this.totalPolledVotes,
+    totalVotes: totalVotes ?? this.totalVotes,
     isConnected: isConnected ?? this.isConnected,
-    lastConnectedTimestamp:
-        lastConnectedTimestamp ?? this.lastConnectedTimestamp,
+    lastSeenTimestamp: lastSeenTimestamp ?? this.lastSeenTimestamp,
   );
   ControlUnit copyWithCompanion(ControlUnitsCompanion data) {
     return ControlUnit(
       id: data.id.present ? data.id.value : this.id,
-      controlUnitIp: data.controlUnitIp.present
-          ? data.controlUnitIp.value
-          : this.controlUnitIp,
-      controlUnitPort: data.controlUnitPort.present
-          ? data.controlUnitPort.value
-          : this.controlUnitPort,
+      cuId: data.cuId.present ? data.cuId.value : this.cuId,
+      cuIp: data.cuIp.present ? data.cuIp.value : this.cuIp,
+      cuPort: data.cuPort.present ? data.cuPort.value : this.cuPort,
       totalCandidates: data.totalCandidates.present
           ? data.totalCandidates.value
           : this.totalCandidates,
-      totalPolledVotes: data.totalPolledVotes.present
-          ? data.totalPolledVotes.value
-          : this.totalPolledVotes,
+      totalVotes: data.totalVotes.present
+          ? data.totalVotes.value
+          : this.totalVotes,
       isConnected: data.isConnected.present
           ? data.isConnected.value
           : this.isConnected,
-      lastConnectedTimestamp: data.lastConnectedTimestamp.present
-          ? data.lastConnectedTimestamp.value
-          : this.lastConnectedTimestamp,
+      lastSeenTimestamp: data.lastSeenTimestamp.present
+          ? data.lastSeenTimestamp.value
+          : this.lastSeenTimestamp,
     );
   }
 
@@ -342,12 +357,13 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
   String toString() {
     return (StringBuffer('ControlUnit(')
           ..write('id: $id, ')
-          ..write('controlUnitIp: $controlUnitIp, ')
-          ..write('controlUnitPort: $controlUnitPort, ')
+          ..write('cuId: $cuId, ')
+          ..write('cuIp: $cuIp, ')
+          ..write('cuPort: $cuPort, ')
           ..write('totalCandidates: $totalCandidates, ')
-          ..write('totalPolledVotes: $totalPolledVotes, ')
+          ..write('totalVotes: $totalVotes, ')
           ..write('isConnected: $isConnected, ')
-          ..write('lastConnectedTimestamp: $lastConnectedTimestamp')
+          ..write('lastSeenTimestamp: $lastSeenTimestamp')
           ..write(')'))
         .toString();
   }
@@ -355,91 +371,98 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
   @override
   int get hashCode => Object.hash(
     id,
-    controlUnitIp,
-    controlUnitPort,
+    cuId,
+    cuIp,
+    cuPort,
     totalCandidates,
-    totalPolledVotes,
+    totalVotes,
     isConnected,
-    lastConnectedTimestamp,
+    lastSeenTimestamp,
   );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is ControlUnit &&
           other.id == this.id &&
-          other.controlUnitIp == this.controlUnitIp &&
-          other.controlUnitPort == this.controlUnitPort &&
+          other.cuId == this.cuId &&
+          other.cuIp == this.cuIp &&
+          other.cuPort == this.cuPort &&
           other.totalCandidates == this.totalCandidates &&
-          other.totalPolledVotes == this.totalPolledVotes &&
+          other.totalVotes == this.totalVotes &&
           other.isConnected == this.isConnected &&
-          other.lastConnectedTimestamp == this.lastConnectedTimestamp);
+          other.lastSeenTimestamp == this.lastSeenTimestamp);
 }
 
 class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
   final Value<int> id;
-  final Value<String> controlUnitIp;
-  final Value<int> controlUnitPort;
+  final Value<String> cuId;
+  final Value<String> cuIp;
+  final Value<int> cuPort;
   final Value<int> totalCandidates;
-  final Value<int> totalPolledVotes;
+  final Value<int> totalVotes;
   final Value<int> isConnected;
-  final Value<int> lastConnectedTimestamp;
+  final Value<int> lastSeenTimestamp;
   const ControlUnitsCompanion({
     this.id = const Value.absent(),
-    this.controlUnitIp = const Value.absent(),
-    this.controlUnitPort = const Value.absent(),
+    this.cuId = const Value.absent(),
+    this.cuIp = const Value.absent(),
+    this.cuPort = const Value.absent(),
     this.totalCandidates = const Value.absent(),
-    this.totalPolledVotes = const Value.absent(),
+    this.totalVotes = const Value.absent(),
     this.isConnected = const Value.absent(),
-    this.lastConnectedTimestamp = const Value.absent(),
+    this.lastSeenTimestamp = const Value.absent(),
   });
   ControlUnitsCompanion.insert({
     this.id = const Value.absent(),
-    required String controlUnitIp,
-    this.controlUnitPort = const Value.absent(),
+    required String cuId,
+    this.cuIp = const Value.absent(),
+    this.cuPort = const Value.absent(),
     this.totalCandidates = const Value.absent(),
-    this.totalPolledVotes = const Value.absent(),
+    this.totalVotes = const Value.absent(),
     this.isConnected = const Value.absent(),
-    this.lastConnectedTimestamp = const Value.absent(),
-  }) : controlUnitIp = Value(controlUnitIp);
+    this.lastSeenTimestamp = const Value.absent(),
+  }) : cuId = Value(cuId);
   static Insertable<ControlUnit> custom({
     Expression<int>? id,
-    Expression<String>? controlUnitIp,
-    Expression<int>? controlUnitPort,
+    Expression<String>? cuId,
+    Expression<String>? cuIp,
+    Expression<int>? cuPort,
     Expression<int>? totalCandidates,
-    Expression<int>? totalPolledVotes,
+    Expression<int>? totalVotes,
     Expression<int>? isConnected,
-    Expression<int>? lastConnectedTimestamp,
+    Expression<int>? lastSeenTimestamp,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
-      if (controlUnitIp != null) 'control_unit_ip': controlUnitIp,
-      if (controlUnitPort != null) 'control_unit_port': controlUnitPort,
+      if (cuId != null) 'cu_id': cuId,
+      if (cuIp != null) 'cu_ip': cuIp,
+      if (cuPort != null) 'cu_port': cuPort,
       if (totalCandidates != null) 'total_candidates': totalCandidates,
-      if (totalPolledVotes != null) 'total_polled_votes': totalPolledVotes,
+      if (totalVotes != null) 'total_votes': totalVotes,
       if (isConnected != null) 'is_connected': isConnected,
-      if (lastConnectedTimestamp != null)
-        'last_connected_timestamp': lastConnectedTimestamp,
+      if (lastSeenTimestamp != null) 'last_seen_timestamp': lastSeenTimestamp,
     });
   }
 
   ControlUnitsCompanion copyWith({
     Value<int>? id,
-    Value<String>? controlUnitIp,
-    Value<int>? controlUnitPort,
+    Value<String>? cuId,
+    Value<String>? cuIp,
+    Value<int>? cuPort,
     Value<int>? totalCandidates,
-    Value<int>? totalPolledVotes,
+    Value<int>? totalVotes,
     Value<int>? isConnected,
-    Value<int>? lastConnectedTimestamp,
+    Value<int>? lastSeenTimestamp,
   }) {
     return ControlUnitsCompanion(
       id: id ?? this.id,
-      controlUnitIp: controlUnitIp ?? this.controlUnitIp,
-      controlUnitPort: controlUnitPort ?? this.controlUnitPort,
+      cuId: cuId ?? this.cuId,
+      cuIp: cuIp ?? this.cuIp,
+      cuPort: cuPort ?? this.cuPort,
       totalCandidates: totalCandidates ?? this.totalCandidates,
-      totalPolledVotes: totalPolledVotes ?? this.totalPolledVotes,
+      totalVotes: totalVotes ?? this.totalVotes,
       isConnected: isConnected ?? this.isConnected,
-      lastConnectedTimestamp:
-          lastConnectedTimestamp ?? this.lastConnectedTimestamp,
+      lastSeenTimestamp: lastSeenTimestamp ?? this.lastSeenTimestamp,
     );
   }
 
@@ -449,25 +472,26 @@ class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
     if (id.present) {
       map['id'] = Variable<int>(id.value);
     }
-    if (controlUnitIp.present) {
-      map['control_unit_ip'] = Variable<String>(controlUnitIp.value);
+    if (cuId.present) {
+      map['cu_id'] = Variable<String>(cuId.value);
     }
-    if (controlUnitPort.present) {
-      map['control_unit_port'] = Variable<int>(controlUnitPort.value);
+    if (cuIp.present) {
+      map['cu_ip'] = Variable<String>(cuIp.value);
+    }
+    if (cuPort.present) {
+      map['cu_port'] = Variable<int>(cuPort.value);
     }
     if (totalCandidates.present) {
       map['total_candidates'] = Variable<int>(totalCandidates.value);
     }
-    if (totalPolledVotes.present) {
-      map['total_polled_votes'] = Variable<int>(totalPolledVotes.value);
+    if (totalVotes.present) {
+      map['total_votes'] = Variable<int>(totalVotes.value);
     }
     if (isConnected.present) {
       map['is_connected'] = Variable<int>(isConnected.value);
     }
-    if (lastConnectedTimestamp.present) {
-      map['last_connected_timestamp'] = Variable<int>(
-        lastConnectedTimestamp.value,
-      );
+    if (lastSeenTimestamp.present) {
+      map['last_seen_timestamp'] = Variable<int>(lastSeenTimestamp.value);
     }
     return map;
   }
@@ -476,23 +500,24 @@ class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
   String toString() {
     return (StringBuffer('ControlUnitsCompanion(')
           ..write('id: $id, ')
-          ..write('controlUnitIp: $controlUnitIp, ')
-          ..write('controlUnitPort: $controlUnitPort, ')
+          ..write('cuId: $cuId, ')
+          ..write('cuIp: $cuIp, ')
+          ..write('cuPort: $cuPort, ')
           ..write('totalCandidates: $totalCandidates, ')
-          ..write('totalPolledVotes: $totalPolledVotes, ')
+          ..write('totalVotes: $totalVotes, ')
           ..write('isConnected: $isConnected, ')
-          ..write('lastConnectedTimestamp: $lastConnectedTimestamp')
+          ..write('lastSeenTimestamp: $lastSeenTimestamp')
           ..write(')'))
         .toString();
   }
 }
 
-class $CuCandidateResultsTable extends CuCandidateResults
-    with TableInfo<$CuCandidateResultsTable, CuCandidateResult> {
+class $CuCandidateCountsTable extends CuCandidateCounts
+    with TableInfo<$CuCandidateCountsTable, CuCandidateCount> {
   @override
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
-  $CuCandidateResultsTable(this.attachedDatabase, [this._alias]);
+  $CuCandidateCountsTable(this.attachedDatabase, [this._alias]);
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<int> id = GeneratedColumn<int>(
@@ -506,19 +531,14 @@ class $CuCandidateResultsTable extends CuCandidateResults
       'PRIMARY KEY AUTOINCREMENT',
     ),
   );
-  static const VerificationMeta _controlUnitIdMeta = const VerificationMeta(
-    'controlUnitId',
-  );
+  static const VerificationMeta _cuIdMeta = const VerificationMeta('cuId');
   @override
-  late final GeneratedColumn<int> controlUnitId = GeneratedColumn<int>(
-    'control_unit_id',
+  late final GeneratedColumn<String> cuId = GeneratedColumn<String>(
+    'cu_id',
     aliasedName,
     false,
-    type: DriftSqlType.int,
+    type: DriftSqlType.string,
     requiredDuringInsert: true,
-    defaultConstraints: GeneratedColumn.constraintIsAlways(
-      'REFERENCES control_units (id)',
-    ),
   );
   static const VerificationMeta _candidateNameMeta = const VerificationMeta(
     'candidateName',
@@ -543,12 +563,12 @@ class $CuCandidateResultsTable extends CuCandidateResults
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
-  static const VerificationMeta _receivedTimestampMeta = const VerificationMeta(
-    'receivedTimestamp',
+  static const VerificationMeta _updatedTimestampMeta = const VerificationMeta(
+    'updatedTimestamp',
   );
   @override
-  late final GeneratedColumn<int> receivedTimestamp = GeneratedColumn<int>(
-    'received_timestamp',
+  late final GeneratedColumn<int> updatedTimestamp = GeneratedColumn<int>(
+    'updated_timestamp',
     aliasedName,
     false,
     type: DriftSqlType.int,
@@ -558,19 +578,19 @@ class $CuCandidateResultsTable extends CuCandidateResults
   @override
   List<GeneratedColumn> get $columns => [
     id,
-    controlUnitId,
+    cuId,
     candidateName,
     voteCount,
-    receivedTimestamp,
+    updatedTimestamp,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
   String get actualTableName => $name;
-  static const String $name = 'cu_candidate_results';
+  static const String $name = 'cu_candidate_counts';
   @override
   VerificationContext validateIntegrity(
-    Insertable<CuCandidateResult> instance, {
+    Insertable<CuCandidateCount> instance, {
     bool isInserting = false,
   }) {
     final context = VerificationContext();
@@ -578,16 +598,13 @@ class $CuCandidateResultsTable extends CuCandidateResults
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     }
-    if (data.containsKey('control_unit_id')) {
+    if (data.containsKey('cu_id')) {
       context.handle(
-        _controlUnitIdMeta,
-        controlUnitId.isAcceptableOrUnknown(
-          data['control_unit_id']!,
-          _controlUnitIdMeta,
-        ),
+        _cuIdMeta,
+        cuId.isAcceptableOrUnknown(data['cu_id']!, _cuIdMeta),
       );
     } else if (isInserting) {
-      context.missing(_controlUnitIdMeta);
+      context.missing(_cuIdMeta);
     }
     if (data.containsKey('candidate_name')) {
       context.handle(
@@ -606,12 +623,12 @@ class $CuCandidateResultsTable extends CuCandidateResults
         voteCount.isAcceptableOrUnknown(data['vote_count']!, _voteCountMeta),
       );
     }
-    if (data.containsKey('received_timestamp')) {
+    if (data.containsKey('updated_timestamp')) {
       context.handle(
-        _receivedTimestampMeta,
-        receivedTimestamp.isAcceptableOrUnknown(
-          data['received_timestamp']!,
-          _receivedTimestampMeta,
+        _updatedTimestampMeta,
+        updatedTimestamp.isAcceptableOrUnknown(
+          data['updated_timestamp']!,
+          _updatedTimestampMeta,
         ),
       );
     }
@@ -622,19 +639,19 @@ class $CuCandidateResultsTable extends CuCandidateResults
   Set<GeneratedColumn> get $primaryKey => {id};
   @override
   List<Set<GeneratedColumn>> get uniqueKeys => [
-    {controlUnitId, candidateName},
+    {cuId, candidateName},
   ];
   @override
-  CuCandidateResult map(Map<String, dynamic> data, {String? tablePrefix}) {
+  CuCandidateCount map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
-    return CuCandidateResult(
+    return CuCandidateCount(
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}id'],
       )!,
-      controlUnitId: attachedDatabase.typeMapping.read(
-        DriftSqlType.int,
-        data['${effectivePrefix}control_unit_id'],
+      cuId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}cu_id'],
       )!,
       candidateName: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
@@ -644,65 +661,65 @@ class $CuCandidateResultsTable extends CuCandidateResults
         DriftSqlType.int,
         data['${effectivePrefix}vote_count'],
       )!,
-      receivedTimestamp: attachedDatabase.typeMapping.read(
+      updatedTimestamp: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
-        data['${effectivePrefix}received_timestamp'],
+        data['${effectivePrefix}updated_timestamp'],
       )!,
     );
   }
 
   @override
-  $CuCandidateResultsTable createAlias(String alias) {
-    return $CuCandidateResultsTable(attachedDatabase, alias);
+  $CuCandidateCountsTable createAlias(String alias) {
+    return $CuCandidateCountsTable(attachedDatabase, alias);
   }
 }
 
-class CuCandidateResult extends DataClass
-    implements Insertable<CuCandidateResult> {
+class CuCandidateCount extends DataClass
+    implements Insertable<CuCandidateCount> {
   final int id;
-  final int controlUnitId;
+  final String cuId;
   final String candidateName;
   final int voteCount;
-  final int receivedTimestamp;
-  const CuCandidateResult({
+  final int updatedTimestamp;
+  const CuCandidateCount({
     required this.id,
-    required this.controlUnitId,
+    required this.cuId,
     required this.candidateName,
     required this.voteCount,
-    required this.receivedTimestamp,
+    required this.updatedTimestamp,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['id'] = Variable<int>(id);
-    map['control_unit_id'] = Variable<int>(controlUnitId);
+    map['cu_id'] = Variable<String>(cuId);
     map['candidate_name'] = Variable<String>(candidateName);
     map['vote_count'] = Variable<int>(voteCount);
-    map['received_timestamp'] = Variable<int>(receivedTimestamp);
+    map['updated_timestamp'] = Variable<int>(updatedTimestamp);
     return map;
   }
 
-  CuCandidateResultsCompanion toCompanion(bool nullToAbsent) {
-    return CuCandidateResultsCompanion(
+  CuCandidateCountsCompanion toCompanion(bool nullToAbsent) {
+    return CuCandidateCountsCompanion(
       id: Value(id),
-      controlUnitId: Value(controlUnitId),
+      cuId: Value(cuId),
       candidateName: Value(candidateName),
       voteCount: Value(voteCount),
-      receivedTimestamp: Value(receivedTimestamp),
+      updatedTimestamp: Value(updatedTimestamp),
     );
   }
 
-  factory CuCandidateResult.fromJson(
+  factory CuCandidateCount.fromJson(
     Map<String, dynamic> json, {
     ValueSerializer? serializer,
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
-    return CuCandidateResult(
+    return CuCandidateCount(
       id: serializer.fromJson<int>(json['id']),
-      controlUnitId: serializer.fromJson<int>(json['controlUnitId']),
+      cuId: serializer.fromJson<String>(json['cuId']),
       candidateName: serializer.fromJson<String>(json['candidateName']),
       voteCount: serializer.fromJson<int>(json['voteCount']),
-      receivedTimestamp: serializer.fromJson<int>(json['receivedTimestamp']),
+      updatedTimestamp: serializer.fromJson<int>(json['updatedTimestamp']),
     );
   }
   @override
@@ -710,123 +727,116 @@ class CuCandidateResult extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'id': serializer.toJson<int>(id),
-      'controlUnitId': serializer.toJson<int>(controlUnitId),
+      'cuId': serializer.toJson<String>(cuId),
       'candidateName': serializer.toJson<String>(candidateName),
       'voteCount': serializer.toJson<int>(voteCount),
-      'receivedTimestamp': serializer.toJson<int>(receivedTimestamp),
+      'updatedTimestamp': serializer.toJson<int>(updatedTimestamp),
     };
   }
 
-  CuCandidateResult copyWith({
+  CuCandidateCount copyWith({
     int? id,
-    int? controlUnitId,
+    String? cuId,
     String? candidateName,
     int? voteCount,
-    int? receivedTimestamp,
-  }) => CuCandidateResult(
+    int? updatedTimestamp,
+  }) => CuCandidateCount(
     id: id ?? this.id,
-    controlUnitId: controlUnitId ?? this.controlUnitId,
+    cuId: cuId ?? this.cuId,
     candidateName: candidateName ?? this.candidateName,
     voteCount: voteCount ?? this.voteCount,
-    receivedTimestamp: receivedTimestamp ?? this.receivedTimestamp,
+    updatedTimestamp: updatedTimestamp ?? this.updatedTimestamp,
   );
-  CuCandidateResult copyWithCompanion(CuCandidateResultsCompanion data) {
-    return CuCandidateResult(
+  CuCandidateCount copyWithCompanion(CuCandidateCountsCompanion data) {
+    return CuCandidateCount(
       id: data.id.present ? data.id.value : this.id,
-      controlUnitId: data.controlUnitId.present
-          ? data.controlUnitId.value
-          : this.controlUnitId,
+      cuId: data.cuId.present ? data.cuId.value : this.cuId,
       candidateName: data.candidateName.present
           ? data.candidateName.value
           : this.candidateName,
       voteCount: data.voteCount.present ? data.voteCount.value : this.voteCount,
-      receivedTimestamp: data.receivedTimestamp.present
-          ? data.receivedTimestamp.value
-          : this.receivedTimestamp,
+      updatedTimestamp: data.updatedTimestamp.present
+          ? data.updatedTimestamp.value
+          : this.updatedTimestamp,
     );
   }
 
   @override
   String toString() {
-    return (StringBuffer('CuCandidateResult(')
+    return (StringBuffer('CuCandidateCount(')
           ..write('id: $id, ')
-          ..write('controlUnitId: $controlUnitId, ')
+          ..write('cuId: $cuId, ')
           ..write('candidateName: $candidateName, ')
           ..write('voteCount: $voteCount, ')
-          ..write('receivedTimestamp: $receivedTimestamp')
+          ..write('updatedTimestamp: $updatedTimestamp')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(
-    id,
-    controlUnitId,
-    candidateName,
-    voteCount,
-    receivedTimestamp,
-  );
+  int get hashCode =>
+      Object.hash(id, cuId, candidateName, voteCount, updatedTimestamp);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      (other is CuCandidateResult &&
+      (other is CuCandidateCount &&
           other.id == this.id &&
-          other.controlUnitId == this.controlUnitId &&
+          other.cuId == this.cuId &&
           other.candidateName == this.candidateName &&
           other.voteCount == this.voteCount &&
-          other.receivedTimestamp == this.receivedTimestamp);
+          other.updatedTimestamp == this.updatedTimestamp);
 }
 
-class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
+class CuCandidateCountsCompanion extends UpdateCompanion<CuCandidateCount> {
   final Value<int> id;
-  final Value<int> controlUnitId;
+  final Value<String> cuId;
   final Value<String> candidateName;
   final Value<int> voteCount;
-  final Value<int> receivedTimestamp;
-  const CuCandidateResultsCompanion({
+  final Value<int> updatedTimestamp;
+  const CuCandidateCountsCompanion({
     this.id = const Value.absent(),
-    this.controlUnitId = const Value.absent(),
+    this.cuId = const Value.absent(),
     this.candidateName = const Value.absent(),
     this.voteCount = const Value.absent(),
-    this.receivedTimestamp = const Value.absent(),
+    this.updatedTimestamp = const Value.absent(),
   });
-  CuCandidateResultsCompanion.insert({
+  CuCandidateCountsCompanion.insert({
     this.id = const Value.absent(),
-    required int controlUnitId,
+    required String cuId,
     required String candidateName,
     this.voteCount = const Value.absent(),
-    this.receivedTimestamp = const Value.absent(),
-  }) : controlUnitId = Value(controlUnitId),
+    this.updatedTimestamp = const Value.absent(),
+  }) : cuId = Value(cuId),
        candidateName = Value(candidateName);
-  static Insertable<CuCandidateResult> custom({
+  static Insertable<CuCandidateCount> custom({
     Expression<int>? id,
-    Expression<int>? controlUnitId,
+    Expression<String>? cuId,
     Expression<String>? candidateName,
     Expression<int>? voteCount,
-    Expression<int>? receivedTimestamp,
+    Expression<int>? updatedTimestamp,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
-      if (controlUnitId != null) 'control_unit_id': controlUnitId,
+      if (cuId != null) 'cu_id': cuId,
       if (candidateName != null) 'candidate_name': candidateName,
       if (voteCount != null) 'vote_count': voteCount,
-      if (receivedTimestamp != null) 'received_timestamp': receivedTimestamp,
+      if (updatedTimestamp != null) 'updated_timestamp': updatedTimestamp,
     });
   }
 
-  CuCandidateResultsCompanion copyWith({
+  CuCandidateCountsCompanion copyWith({
     Value<int>? id,
-    Value<int>? controlUnitId,
+    Value<String>? cuId,
     Value<String>? candidateName,
     Value<int>? voteCount,
-    Value<int>? receivedTimestamp,
+    Value<int>? updatedTimestamp,
   }) {
-    return CuCandidateResultsCompanion(
+    return CuCandidateCountsCompanion(
       id: id ?? this.id,
-      controlUnitId: controlUnitId ?? this.controlUnitId,
+      cuId: cuId ?? this.cuId,
       candidateName: candidateName ?? this.candidateName,
       voteCount: voteCount ?? this.voteCount,
-      receivedTimestamp: receivedTimestamp ?? this.receivedTimestamp,
+      updatedTimestamp: updatedTimestamp ?? this.updatedTimestamp,
     );
   }
 
@@ -836,8 +846,8 @@ class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
     if (id.present) {
       map['id'] = Variable<int>(id.value);
     }
-    if (controlUnitId.present) {
-      map['control_unit_id'] = Variable<int>(controlUnitId.value);
+    if (cuId.present) {
+      map['cu_id'] = Variable<String>(cuId.value);
     }
     if (candidateName.present) {
       map['candidate_name'] = Variable<String>(candidateName.value);
@@ -845,31 +855,31 @@ class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
     if (voteCount.present) {
       map['vote_count'] = Variable<int>(voteCount.value);
     }
-    if (receivedTimestamp.present) {
-      map['received_timestamp'] = Variable<int>(receivedTimestamp.value);
+    if (updatedTimestamp.present) {
+      map['updated_timestamp'] = Variable<int>(updatedTimestamp.value);
     }
     return map;
   }
 
   @override
   String toString() {
-    return (StringBuffer('CuCandidateResultsCompanion(')
+    return (StringBuffer('CuCandidateCountsCompanion(')
           ..write('id: $id, ')
-          ..write('controlUnitId: $controlUnitId, ')
+          ..write('cuId: $cuId, ')
           ..write('candidateName: $candidateName, ')
           ..write('voteCount: $voteCount, ')
-          ..write('receivedTimestamp: $receivedTimestamp')
+          ..write('updatedTimestamp: $updatedTimestamp')
           ..write(')'))
         .toString();
   }
 }
 
-class $CandidateCumulativeTable extends CandidateCumulative
-    with TableInfo<$CandidateCumulativeTable, CandidateCumulativeData> {
+class $CandidateTotalsTable extends CandidateTotals
+    with TableInfo<$CandidateTotalsTable, CandidateTotal> {
   @override
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
-  $CandidateCumulativeTable(this.attachedDatabase, [this._alias]);
+  $CandidateTotalsTable(this.attachedDatabase, [this._alias]);
   static const VerificationMeta _candidateNameMeta = const VerificationMeta(
     'candidateName',
   );
@@ -881,12 +891,12 @@ class $CandidateCumulativeTable extends CandidateCumulative
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
-  static const VerificationMeta _cumulativeVotesMeta = const VerificationMeta(
-    'cumulativeVotes',
+  static const VerificationMeta _totalVotesMeta = const VerificationMeta(
+    'totalVotes',
   );
   @override
-  late final GeneratedColumn<int> cumulativeVotes = GeneratedColumn<int>(
-    'cumulative_votes',
+  late final GeneratedColumn<int> totalVotes = GeneratedColumn<int>(
+    'total_votes',
     aliasedName,
     false,
     type: DriftSqlType.int,
@@ -908,17 +918,17 @@ class $CandidateCumulativeTable extends CandidateCumulative
   @override
   List<GeneratedColumn> get $columns => [
     candidateName,
-    cumulativeVotes,
+    totalVotes,
     updatedTimestamp,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
   String get actualTableName => $name;
-  static const String $name = 'candidate_cumulative';
+  static const String $name = 'candidate_totals';
   @override
   VerificationContext validateIntegrity(
-    Insertable<CandidateCumulativeData> instance, {
+    Insertable<CandidateTotal> instance, {
     bool isInserting = false,
   }) {
     final context = VerificationContext();
@@ -934,13 +944,10 @@ class $CandidateCumulativeTable extends CandidateCumulative
     } else if (isInserting) {
       context.missing(_candidateNameMeta);
     }
-    if (data.containsKey('cumulative_votes')) {
+    if (data.containsKey('total_votes')) {
       context.handle(
-        _cumulativeVotesMeta,
-        cumulativeVotes.isAcceptableOrUnknown(
-          data['cumulative_votes']!,
-          _cumulativeVotesMeta,
-        ),
+        _totalVotesMeta,
+        totalVotes.isAcceptableOrUnknown(data['total_votes']!, _totalVotesMeta),
       );
     }
     if (data.containsKey('updated_timestamp')) {
@@ -958,19 +965,16 @@ class $CandidateCumulativeTable extends CandidateCumulative
   @override
   Set<GeneratedColumn> get $primaryKey => {candidateName};
   @override
-  CandidateCumulativeData map(
-    Map<String, dynamic> data, {
-    String? tablePrefix,
-  }) {
+  CandidateTotal map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
-    return CandidateCumulativeData(
+    return CandidateTotal(
       candidateName: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}candidate_name'],
       )!,
-      cumulativeVotes: attachedDatabase.typeMapping.read(
+      totalVotes: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
-        data['${effectivePrefix}cumulative_votes'],
+        data['${effectivePrefix}total_votes'],
       )!,
       updatedTimestamp: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
@@ -980,46 +984,45 @@ class $CandidateCumulativeTable extends CandidateCumulative
   }
 
   @override
-  $CandidateCumulativeTable createAlias(String alias) {
-    return $CandidateCumulativeTable(attachedDatabase, alias);
+  $CandidateTotalsTable createAlias(String alias) {
+    return $CandidateTotalsTable(attachedDatabase, alias);
   }
 }
 
-class CandidateCumulativeData extends DataClass
-    implements Insertable<CandidateCumulativeData> {
+class CandidateTotal extends DataClass implements Insertable<CandidateTotal> {
   final String candidateName;
-  final int cumulativeVotes;
+  final int totalVotes;
   final int updatedTimestamp;
-  const CandidateCumulativeData({
+  const CandidateTotal({
     required this.candidateName,
-    required this.cumulativeVotes,
+    required this.totalVotes,
     required this.updatedTimestamp,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['candidate_name'] = Variable<String>(candidateName);
-    map['cumulative_votes'] = Variable<int>(cumulativeVotes);
+    map['total_votes'] = Variable<int>(totalVotes);
     map['updated_timestamp'] = Variable<int>(updatedTimestamp);
     return map;
   }
 
-  CandidateCumulativeCompanion toCompanion(bool nullToAbsent) {
-    return CandidateCumulativeCompanion(
+  CandidateTotalsCompanion toCompanion(bool nullToAbsent) {
+    return CandidateTotalsCompanion(
       candidateName: Value(candidateName),
-      cumulativeVotes: Value(cumulativeVotes),
+      totalVotes: Value(totalVotes),
       updatedTimestamp: Value(updatedTimestamp),
     );
   }
 
-  factory CandidateCumulativeData.fromJson(
+  factory CandidateTotal.fromJson(
     Map<String, dynamic> json, {
     ValueSerializer? serializer,
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
-    return CandidateCumulativeData(
+    return CandidateTotal(
       candidateName: serializer.fromJson<String>(json['candidateName']),
-      cumulativeVotes: serializer.fromJson<int>(json['cumulativeVotes']),
+      totalVotes: serializer.fromJson<int>(json['totalVotes']),
       updatedTimestamp: serializer.fromJson<int>(json['updatedTimestamp']),
     );
   }
@@ -1028,28 +1031,28 @@ class CandidateCumulativeData extends DataClass
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'candidateName': serializer.toJson<String>(candidateName),
-      'cumulativeVotes': serializer.toJson<int>(cumulativeVotes),
+      'totalVotes': serializer.toJson<int>(totalVotes),
       'updatedTimestamp': serializer.toJson<int>(updatedTimestamp),
     };
   }
 
-  CandidateCumulativeData copyWith({
+  CandidateTotal copyWith({
     String? candidateName,
-    int? cumulativeVotes,
+    int? totalVotes,
     int? updatedTimestamp,
-  }) => CandidateCumulativeData(
+  }) => CandidateTotal(
     candidateName: candidateName ?? this.candidateName,
-    cumulativeVotes: cumulativeVotes ?? this.cumulativeVotes,
+    totalVotes: totalVotes ?? this.totalVotes,
     updatedTimestamp: updatedTimestamp ?? this.updatedTimestamp,
   );
-  CandidateCumulativeData copyWithCompanion(CandidateCumulativeCompanion data) {
-    return CandidateCumulativeData(
+  CandidateTotal copyWithCompanion(CandidateTotalsCompanion data) {
+    return CandidateTotal(
       candidateName: data.candidateName.present
           ? data.candidateName.value
           : this.candidateName,
-      cumulativeVotes: data.cumulativeVotes.present
-          ? data.cumulativeVotes.value
-          : this.cumulativeVotes,
+      totalVotes: data.totalVotes.present
+          ? data.totalVotes.value
+          : this.totalVotes,
       updatedTimestamp: data.updatedTimestamp.present
           ? data.updatedTimestamp.value
           : this.updatedTimestamp,
@@ -1058,67 +1061,65 @@ class CandidateCumulativeData extends DataClass
 
   @override
   String toString() {
-    return (StringBuffer('CandidateCumulativeData(')
+    return (StringBuffer('CandidateTotal(')
           ..write('candidateName: $candidateName, ')
-          ..write('cumulativeVotes: $cumulativeVotes, ')
+          ..write('totalVotes: $totalVotes, ')
           ..write('updatedTimestamp: $updatedTimestamp')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(candidateName, cumulativeVotes, updatedTimestamp);
+  int get hashCode => Object.hash(candidateName, totalVotes, updatedTimestamp);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      (other is CandidateCumulativeData &&
+      (other is CandidateTotal &&
           other.candidateName == this.candidateName &&
-          other.cumulativeVotes == this.cumulativeVotes &&
+          other.totalVotes == this.totalVotes &&
           other.updatedTimestamp == this.updatedTimestamp);
 }
 
-class CandidateCumulativeCompanion
-    extends UpdateCompanion<CandidateCumulativeData> {
+class CandidateTotalsCompanion extends UpdateCompanion<CandidateTotal> {
   final Value<String> candidateName;
-  final Value<int> cumulativeVotes;
+  final Value<int> totalVotes;
   final Value<int> updatedTimestamp;
   final Value<int> rowid;
-  const CandidateCumulativeCompanion({
+  const CandidateTotalsCompanion({
     this.candidateName = const Value.absent(),
-    this.cumulativeVotes = const Value.absent(),
+    this.totalVotes = const Value.absent(),
     this.updatedTimestamp = const Value.absent(),
     this.rowid = const Value.absent(),
   });
-  CandidateCumulativeCompanion.insert({
+  CandidateTotalsCompanion.insert({
     required String candidateName,
-    this.cumulativeVotes = const Value.absent(),
+    this.totalVotes = const Value.absent(),
     this.updatedTimestamp = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : candidateName = Value(candidateName);
-  static Insertable<CandidateCumulativeData> custom({
+  static Insertable<CandidateTotal> custom({
     Expression<String>? candidateName,
-    Expression<int>? cumulativeVotes,
+    Expression<int>? totalVotes,
     Expression<int>? updatedTimestamp,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
       if (candidateName != null) 'candidate_name': candidateName,
-      if (cumulativeVotes != null) 'cumulative_votes': cumulativeVotes,
+      if (totalVotes != null) 'total_votes': totalVotes,
       if (updatedTimestamp != null) 'updated_timestamp': updatedTimestamp,
       if (rowid != null) 'rowid': rowid,
     });
   }
 
-  CandidateCumulativeCompanion copyWith({
+  CandidateTotalsCompanion copyWith({
     Value<String>? candidateName,
-    Value<int>? cumulativeVotes,
+    Value<int>? totalVotes,
     Value<int>? updatedTimestamp,
     Value<int>? rowid,
   }) {
-    return CandidateCumulativeCompanion(
+    return CandidateTotalsCompanion(
       candidateName: candidateName ?? this.candidateName,
-      cumulativeVotes: cumulativeVotes ?? this.cumulativeVotes,
+      totalVotes: totalVotes ?? this.totalVotes,
       updatedTimestamp: updatedTimestamp ?? this.updatedTimestamp,
       rowid: rowid ?? this.rowid,
     );
@@ -1130,8 +1131,8 @@ class CandidateCumulativeCompanion
     if (candidateName.present) {
       map['candidate_name'] = Variable<String>(candidateName.value);
     }
-    if (cumulativeVotes.present) {
-      map['cumulative_votes'] = Variable<int>(cumulativeVotes.value);
+    if (totalVotes.present) {
+      map['total_votes'] = Variable<int>(totalVotes.value);
     }
     if (updatedTimestamp.present) {
       map['updated_timestamp'] = Variable<int>(updatedTimestamp.value);
@@ -1144,11 +1145,525 @@ class CandidateCumulativeCompanion
 
   @override
   String toString() {
-    return (StringBuffer('CandidateCumulativeCompanion(')
+    return (StringBuffer('CandidateTotalsCompanion(')
           ..write('candidateName: $candidateName, ')
-          ..write('cumulativeVotes: $cumulativeVotes, ')
+          ..write('totalVotes: $totalVotes, ')
           ..write('updatedTimestamp: $updatedTimestamp, ')
           ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $MessageLogTable extends MessageLog
+    with TableInfo<$MessageLogTable, MessageLogData> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $MessageLogTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  static const VerificationMeta _messageIdMeta = const VerificationMeta(
+    'messageId',
+  );
+  @override
+  late final GeneratedColumn<String> messageId = GeneratedColumn<String>(
+    'message_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _cuIdMeta = const VerificationMeta('cuId');
+  @override
+  late final GeneratedColumn<String> cuId = GeneratedColumn<String>(
+    'cu_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _messageTypeMeta = const VerificationMeta(
+    'messageType',
+  );
+  @override
+  late final GeneratedColumn<String> messageType = GeneratedColumn<String>(
+    'message_type',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _payloadMeta = const VerificationMeta(
+    'payload',
+  );
+  @override
+  late final GeneratedColumn<String> payload = GeneratedColumn<String>(
+    'payload',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+    'status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('pending'),
+  );
+  static const VerificationMeta _receivedTimestampMeta = const VerificationMeta(
+    'receivedTimestamp',
+  );
+  @override
+  late final GeneratedColumn<int> receivedTimestamp = GeneratedColumn<int>(
+    'received_timestamp',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _processedTimestampMeta =
+      const VerificationMeta('processedTimestamp');
+  @override
+  late final GeneratedColumn<int> processedTimestamp = GeneratedColumn<int>(
+    'processed_timestamp',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    messageId,
+    cuId,
+    messageType,
+    payload,
+    status,
+    receivedTimestamp,
+    processedTimestamp,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'message_log';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<MessageLogData> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('message_id')) {
+      context.handle(
+        _messageIdMeta,
+        messageId.isAcceptableOrUnknown(data['message_id']!, _messageIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_messageIdMeta);
+    }
+    if (data.containsKey('cu_id')) {
+      context.handle(
+        _cuIdMeta,
+        cuId.isAcceptableOrUnknown(data['cu_id']!, _cuIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_cuIdMeta);
+    }
+    if (data.containsKey('message_type')) {
+      context.handle(
+        _messageTypeMeta,
+        messageType.isAcceptableOrUnknown(
+          data['message_type']!,
+          _messageTypeMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_messageTypeMeta);
+    }
+    if (data.containsKey('payload')) {
+      context.handle(
+        _payloadMeta,
+        payload.isAcceptableOrUnknown(data['payload']!, _payloadMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_payloadMeta);
+    }
+    if (data.containsKey('status')) {
+      context.handle(
+        _statusMeta,
+        status.isAcceptableOrUnknown(data['status']!, _statusMeta),
+      );
+    }
+    if (data.containsKey('received_timestamp')) {
+      context.handle(
+        _receivedTimestampMeta,
+        receivedTimestamp.isAcceptableOrUnknown(
+          data['received_timestamp']!,
+          _receivedTimestampMeta,
+        ),
+      );
+    }
+    if (data.containsKey('processed_timestamp')) {
+      context.handle(
+        _processedTimestampMeta,
+        processedTimestamp.isAcceptableOrUnknown(
+          data['processed_timestamp']!,
+          _processedTimestampMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  List<Set<GeneratedColumn>> get uniqueKeys => [
+    {messageId},
+  ];
+  @override
+  MessageLogData map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return MessageLogData(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      messageId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}message_id'],
+      )!,
+      cuId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}cu_id'],
+      )!,
+      messageType: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}message_type'],
+      )!,
+      payload: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}payload'],
+      )!,
+      status: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}status'],
+      )!,
+      receivedTimestamp: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}received_timestamp'],
+      )!,
+      processedTimestamp: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}processed_timestamp'],
+      )!,
+    );
+  }
+
+  @override
+  $MessageLogTable createAlias(String alias) {
+    return $MessageLogTable(attachedDatabase, alias);
+  }
+}
+
+class MessageLogData extends DataClass implements Insertable<MessageLogData> {
+  final int id;
+
+  /// Unique message ID from the sender (UUID or serial+sequence).
+  final String messageId;
+  final String cuId;
+  final String messageType;
+
+  /// Full JSON payload of the message.
+  final String payload;
+  final String status;
+  final int receivedTimestamp;
+  final int processedTimestamp;
+  const MessageLogData({
+    required this.id,
+    required this.messageId,
+    required this.cuId,
+    required this.messageType,
+    required this.payload,
+    required this.status,
+    required this.receivedTimestamp,
+    required this.processedTimestamp,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['message_id'] = Variable<String>(messageId);
+    map['cu_id'] = Variable<String>(cuId);
+    map['message_type'] = Variable<String>(messageType);
+    map['payload'] = Variable<String>(payload);
+    map['status'] = Variable<String>(status);
+    map['received_timestamp'] = Variable<int>(receivedTimestamp);
+    map['processed_timestamp'] = Variable<int>(processedTimestamp);
+    return map;
+  }
+
+  MessageLogCompanion toCompanion(bool nullToAbsent) {
+    return MessageLogCompanion(
+      id: Value(id),
+      messageId: Value(messageId),
+      cuId: Value(cuId),
+      messageType: Value(messageType),
+      payload: Value(payload),
+      status: Value(status),
+      receivedTimestamp: Value(receivedTimestamp),
+      processedTimestamp: Value(processedTimestamp),
+    );
+  }
+
+  factory MessageLogData.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return MessageLogData(
+      id: serializer.fromJson<int>(json['id']),
+      messageId: serializer.fromJson<String>(json['messageId']),
+      cuId: serializer.fromJson<String>(json['cuId']),
+      messageType: serializer.fromJson<String>(json['messageType']),
+      payload: serializer.fromJson<String>(json['payload']),
+      status: serializer.fromJson<String>(json['status']),
+      receivedTimestamp: serializer.fromJson<int>(json['receivedTimestamp']),
+      processedTimestamp: serializer.fromJson<int>(json['processedTimestamp']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'messageId': serializer.toJson<String>(messageId),
+      'cuId': serializer.toJson<String>(cuId),
+      'messageType': serializer.toJson<String>(messageType),
+      'payload': serializer.toJson<String>(payload),
+      'status': serializer.toJson<String>(status),
+      'receivedTimestamp': serializer.toJson<int>(receivedTimestamp),
+      'processedTimestamp': serializer.toJson<int>(processedTimestamp),
+    };
+  }
+
+  MessageLogData copyWith({
+    int? id,
+    String? messageId,
+    String? cuId,
+    String? messageType,
+    String? payload,
+    String? status,
+    int? receivedTimestamp,
+    int? processedTimestamp,
+  }) => MessageLogData(
+    id: id ?? this.id,
+    messageId: messageId ?? this.messageId,
+    cuId: cuId ?? this.cuId,
+    messageType: messageType ?? this.messageType,
+    payload: payload ?? this.payload,
+    status: status ?? this.status,
+    receivedTimestamp: receivedTimestamp ?? this.receivedTimestamp,
+    processedTimestamp: processedTimestamp ?? this.processedTimestamp,
+  );
+  MessageLogData copyWithCompanion(MessageLogCompanion data) {
+    return MessageLogData(
+      id: data.id.present ? data.id.value : this.id,
+      messageId: data.messageId.present ? data.messageId.value : this.messageId,
+      cuId: data.cuId.present ? data.cuId.value : this.cuId,
+      messageType: data.messageType.present
+          ? data.messageType.value
+          : this.messageType,
+      payload: data.payload.present ? data.payload.value : this.payload,
+      status: data.status.present ? data.status.value : this.status,
+      receivedTimestamp: data.receivedTimestamp.present
+          ? data.receivedTimestamp.value
+          : this.receivedTimestamp,
+      processedTimestamp: data.processedTimestamp.present
+          ? data.processedTimestamp.value
+          : this.processedTimestamp,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('MessageLogData(')
+          ..write('id: $id, ')
+          ..write('messageId: $messageId, ')
+          ..write('cuId: $cuId, ')
+          ..write('messageType: $messageType, ')
+          ..write('payload: $payload, ')
+          ..write('status: $status, ')
+          ..write('receivedTimestamp: $receivedTimestamp, ')
+          ..write('processedTimestamp: $processedTimestamp')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    messageId,
+    cuId,
+    messageType,
+    payload,
+    status,
+    receivedTimestamp,
+    processedTimestamp,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is MessageLogData &&
+          other.id == this.id &&
+          other.messageId == this.messageId &&
+          other.cuId == this.cuId &&
+          other.messageType == this.messageType &&
+          other.payload == this.payload &&
+          other.status == this.status &&
+          other.receivedTimestamp == this.receivedTimestamp &&
+          other.processedTimestamp == this.processedTimestamp);
+}
+
+class MessageLogCompanion extends UpdateCompanion<MessageLogData> {
+  final Value<int> id;
+  final Value<String> messageId;
+  final Value<String> cuId;
+  final Value<String> messageType;
+  final Value<String> payload;
+  final Value<String> status;
+  final Value<int> receivedTimestamp;
+  final Value<int> processedTimestamp;
+  const MessageLogCompanion({
+    this.id = const Value.absent(),
+    this.messageId = const Value.absent(),
+    this.cuId = const Value.absent(),
+    this.messageType = const Value.absent(),
+    this.payload = const Value.absent(),
+    this.status = const Value.absent(),
+    this.receivedTimestamp = const Value.absent(),
+    this.processedTimestamp = const Value.absent(),
+  });
+  MessageLogCompanion.insert({
+    this.id = const Value.absent(),
+    required String messageId,
+    required String cuId,
+    required String messageType,
+    required String payload,
+    this.status = const Value.absent(),
+    this.receivedTimestamp = const Value.absent(),
+    this.processedTimestamp = const Value.absent(),
+  }) : messageId = Value(messageId),
+       cuId = Value(cuId),
+       messageType = Value(messageType),
+       payload = Value(payload);
+  static Insertable<MessageLogData> custom({
+    Expression<int>? id,
+    Expression<String>? messageId,
+    Expression<String>? cuId,
+    Expression<String>? messageType,
+    Expression<String>? payload,
+    Expression<String>? status,
+    Expression<int>? receivedTimestamp,
+    Expression<int>? processedTimestamp,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (messageId != null) 'message_id': messageId,
+      if (cuId != null) 'cu_id': cuId,
+      if (messageType != null) 'message_type': messageType,
+      if (payload != null) 'payload': payload,
+      if (status != null) 'status': status,
+      if (receivedTimestamp != null) 'received_timestamp': receivedTimestamp,
+      if (processedTimestamp != null) 'processed_timestamp': processedTimestamp,
+    });
+  }
+
+  MessageLogCompanion copyWith({
+    Value<int>? id,
+    Value<String>? messageId,
+    Value<String>? cuId,
+    Value<String>? messageType,
+    Value<String>? payload,
+    Value<String>? status,
+    Value<int>? receivedTimestamp,
+    Value<int>? processedTimestamp,
+  }) {
+    return MessageLogCompanion(
+      id: id ?? this.id,
+      messageId: messageId ?? this.messageId,
+      cuId: cuId ?? this.cuId,
+      messageType: messageType ?? this.messageType,
+      payload: payload ?? this.payload,
+      status: status ?? this.status,
+      receivedTimestamp: receivedTimestamp ?? this.receivedTimestamp,
+      processedTimestamp: processedTimestamp ?? this.processedTimestamp,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (messageId.present) {
+      map['message_id'] = Variable<String>(messageId.value);
+    }
+    if (cuId.present) {
+      map['cu_id'] = Variable<String>(cuId.value);
+    }
+    if (messageType.present) {
+      map['message_type'] = Variable<String>(messageType.value);
+    }
+    if (payload.present) {
+      map['payload'] = Variable<String>(payload.value);
+    }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
+    if (receivedTimestamp.present) {
+      map['received_timestamp'] = Variable<int>(receivedTimestamp.value);
+    }
+    if (processedTimestamp.present) {
+      map['processed_timestamp'] = Variable<int>(processedTimestamp.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('MessageLogCompanion(')
+          ..write('id: $id, ')
+          ..write('messageId: $messageId, ')
+          ..write('cuId: $cuId, ')
+          ..write('messageType: $messageType, ')
+          ..write('payload: $payload, ')
+          ..write('status: $status, ')
+          ..write('receivedTimestamp: $receivedTimestamp, ')
+          ..write('processedTimestamp: $processedTimestamp')
           ..write(')'))
         .toString();
   }
@@ -1173,32 +1688,26 @@ class $AppStateTable extends AppState
       'PRIMARY KEY AUTOINCREMENT',
     ),
   );
-  static const VerificationMeta _pendingRoundMeta = const VerificationMeta(
-    'pendingRound',
-  );
+  static const VerificationMeta _keyMeta = const VerificationMeta('key');
   @override
-  late final GeneratedColumn<int> pendingRound = GeneratedColumn<int>(
-    'pending_round',
+  late final GeneratedColumn<String> key = GeneratedColumn<String>(
+    'key',
     aliasedName,
     false,
-    type: DriftSqlType.int,
-    requiredDuringInsert: false,
-    defaultValue: const Constant(0),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
   );
-  static const VerificationMeta _displayedRoundMeta = const VerificationMeta(
-    'displayedRound',
-  );
+  static const VerificationMeta _valueMeta = const VerificationMeta('value');
   @override
-  late final GeneratedColumn<int> displayedRound = GeneratedColumn<int>(
-    'displayed_round',
+  late final GeneratedColumn<String> value = GeneratedColumn<String>(
+    'value',
     aliasedName,
     false,
-    type: DriftSqlType.int,
-    requiredDuringInsert: false,
-    defaultValue: const Constant(0),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
   );
   @override
-  List<GeneratedColumn> get $columns => [id, pendingRound, displayedRound];
+  List<GeneratedColumn> get $columns => [id, key, value];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -1214,29 +1723,31 @@ class $AppStateTable extends AppState
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     }
-    if (data.containsKey('pending_round')) {
+    if (data.containsKey('key')) {
       context.handle(
-        _pendingRoundMeta,
-        pendingRound.isAcceptableOrUnknown(
-          data['pending_round']!,
-          _pendingRoundMeta,
-        ),
+        _keyMeta,
+        key.isAcceptableOrUnknown(data['key']!, _keyMeta),
       );
+    } else if (isInserting) {
+      context.missing(_keyMeta);
     }
-    if (data.containsKey('displayed_round')) {
+    if (data.containsKey('value')) {
       context.handle(
-        _displayedRoundMeta,
-        displayedRound.isAcceptableOrUnknown(
-          data['displayed_round']!,
-          _displayedRoundMeta,
-        ),
+        _valueMeta,
+        value.isAcceptableOrUnknown(data['value']!, _valueMeta),
       );
+    } else if (isInserting) {
+      context.missing(_valueMeta);
     }
     return context;
   }
 
   @override
   Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  List<Set<GeneratedColumn>> get uniqueKeys => [
+    {key},
+  ];
   @override
   AppStateData map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -1245,13 +1756,13 @@ class $AppStateTable extends AppState
         DriftSqlType.int,
         data['${effectivePrefix}id'],
       )!,
-      pendingRound: attachedDatabase.typeMapping.read(
-        DriftSqlType.int,
-        data['${effectivePrefix}pending_round'],
+      key: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}key'],
       )!,
-      displayedRound: attachedDatabase.typeMapping.read(
-        DriftSqlType.int,
-        data['${effectivePrefix}displayed_round'],
+      value: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}value'],
       )!,
     );
   }
@@ -1264,27 +1775,27 @@ class $AppStateTable extends AppState
 
 class AppStateData extends DataClass implements Insertable<AppStateData> {
   final int id;
-  final int pendingRound;
-  final int displayedRound;
+  final String key;
+  final String value;
   const AppStateData({
     required this.id,
-    required this.pendingRound,
-    required this.displayedRound,
+    required this.key,
+    required this.value,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['id'] = Variable<int>(id);
-    map['pending_round'] = Variable<int>(pendingRound);
-    map['displayed_round'] = Variable<int>(displayedRound);
+    map['key'] = Variable<String>(key);
+    map['value'] = Variable<String>(value);
     return map;
   }
 
   AppStateCompanion toCompanion(bool nullToAbsent) {
     return AppStateCompanion(
       id: Value(id),
-      pendingRound: Value(pendingRound),
-      displayedRound: Value(displayedRound),
+      key: Value(key),
+      value: Value(value),
     );
   }
 
@@ -1295,8 +1806,8 @@ class AppStateData extends DataClass implements Insertable<AppStateData> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return AppStateData(
       id: serializer.fromJson<int>(json['id']),
-      pendingRound: serializer.fromJson<int>(json['pendingRound']),
-      displayedRound: serializer.fromJson<int>(json['displayedRound']),
+      key: serializer.fromJson<String>(json['key']),
+      value: serializer.fromJson<String>(json['value']),
     );
   }
   @override
@@ -1304,26 +1815,21 @@ class AppStateData extends DataClass implements Insertable<AppStateData> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'id': serializer.toJson<int>(id),
-      'pendingRound': serializer.toJson<int>(pendingRound),
-      'displayedRound': serializer.toJson<int>(displayedRound),
+      'key': serializer.toJson<String>(key),
+      'value': serializer.toJson<String>(value),
     };
   }
 
-  AppStateData copyWith({int? id, int? pendingRound, int? displayedRound}) =>
-      AppStateData(
-        id: id ?? this.id,
-        pendingRound: pendingRound ?? this.pendingRound,
-        displayedRound: displayedRound ?? this.displayedRound,
-      );
+  AppStateData copyWith({int? id, String? key, String? value}) => AppStateData(
+    id: id ?? this.id,
+    key: key ?? this.key,
+    value: value ?? this.value,
+  );
   AppStateData copyWithCompanion(AppStateCompanion data) {
     return AppStateData(
       id: data.id.present ? data.id.value : this.id,
-      pendingRound: data.pendingRound.present
-          ? data.pendingRound.value
-          : this.pendingRound,
-      displayedRound: data.displayedRound.present
-          ? data.displayedRound.value
-          : this.displayedRound,
+      key: data.key.present ? data.key.value : this.key,
+      value: data.value.present ? data.value.value : this.value,
     );
   }
 
@@ -1331,58 +1837,59 @@ class AppStateData extends DataClass implements Insertable<AppStateData> {
   String toString() {
     return (StringBuffer('AppStateData(')
           ..write('id: $id, ')
-          ..write('pendingRound: $pendingRound, ')
-          ..write('displayedRound: $displayedRound')
+          ..write('key: $key, ')
+          ..write('value: $value')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, pendingRound, displayedRound);
+  int get hashCode => Object.hash(id, key, value);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is AppStateData &&
           other.id == this.id &&
-          other.pendingRound == this.pendingRound &&
-          other.displayedRound == this.displayedRound);
+          other.key == this.key &&
+          other.value == this.value);
 }
 
 class AppStateCompanion extends UpdateCompanion<AppStateData> {
   final Value<int> id;
-  final Value<int> pendingRound;
-  final Value<int> displayedRound;
+  final Value<String> key;
+  final Value<String> value;
   const AppStateCompanion({
     this.id = const Value.absent(),
-    this.pendingRound = const Value.absent(),
-    this.displayedRound = const Value.absent(),
+    this.key = const Value.absent(),
+    this.value = const Value.absent(),
   });
   AppStateCompanion.insert({
     this.id = const Value.absent(),
-    this.pendingRound = const Value.absent(),
-    this.displayedRound = const Value.absent(),
-  });
+    required String key,
+    required String value,
+  }) : key = Value(key),
+       value = Value(value);
   static Insertable<AppStateData> custom({
     Expression<int>? id,
-    Expression<int>? pendingRound,
-    Expression<int>? displayedRound,
+    Expression<String>? key,
+    Expression<String>? value,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
-      if (pendingRound != null) 'pending_round': pendingRound,
-      if (displayedRound != null) 'displayed_round': displayedRound,
+      if (key != null) 'key': key,
+      if (value != null) 'value': value,
     });
   }
 
   AppStateCompanion copyWith({
     Value<int>? id,
-    Value<int>? pendingRound,
-    Value<int>? displayedRound,
+    Value<String>? key,
+    Value<String>? value,
   }) {
     return AppStateCompanion(
       id: id ?? this.id,
-      pendingRound: pendingRound ?? this.pendingRound,
-      displayedRound: displayedRound ?? this.displayedRound,
+      key: key ?? this.key,
+      value: value ?? this.value,
     );
   }
 
@@ -1392,11 +1899,11 @@ class AppStateCompanion extends UpdateCompanion<AppStateData> {
     if (id.present) {
       map['id'] = Variable<int>(id.value);
     }
-    if (pendingRound.present) {
-      map['pending_round'] = Variable<int>(pendingRound.value);
+    if (key.present) {
+      map['key'] = Variable<String>(key.value);
     }
-    if (displayedRound.present) {
-      map['displayed_round'] = Variable<int>(displayedRound.value);
+    if (value.present) {
+      map['value'] = Variable<String>(value.value);
     }
     return map;
   }
@@ -1405,366 +1912,8 @@ class AppStateCompanion extends UpdateCompanion<AppStateData> {
   String toString() {
     return (StringBuffer('AppStateCompanion(')
           ..write('id: $id, ')
-          ..write('pendingRound: $pendingRound, ')
-          ..write('displayedRound: $displayedRound')
-          ..write(')'))
-        .toString();
-  }
-}
-
-class $AuditLogTable extends AuditLog
-    with TableInfo<$AuditLogTable, AuditLogData> {
-  @override
-  final GeneratedDatabase attachedDatabase;
-  final String? _alias;
-  $AuditLogTable(this.attachedDatabase, [this._alias]);
-  static const VerificationMeta _idMeta = const VerificationMeta('id');
-  @override
-  late final GeneratedColumn<int> id = GeneratedColumn<int>(
-    'id',
-    aliasedName,
-    false,
-    hasAutoIncrement: true,
-    type: DriftSqlType.int,
-    requiredDuringInsert: false,
-    defaultConstraints: GeneratedColumn.constraintIsAlways(
-      'PRIMARY KEY AUTOINCREMENT',
-    ),
-  );
-  static const VerificationMeta _auditedTableMeta = const VerificationMeta(
-    'auditedTable',
-  );
-  @override
-  late final GeneratedColumn<String> auditedTable = GeneratedColumn<String>(
-    'audited_table',
-    aliasedName,
-    false,
-    type: DriftSqlType.string,
-    requiredDuringInsert: true,
-  );
-  static const VerificationMeta _operationMeta = const VerificationMeta(
-    'operation',
-  );
-  @override
-  late final GeneratedColumn<String> operation = GeneratedColumn<String>(
-    'operation',
-    aliasedName,
-    false,
-    type: DriftSqlType.string,
-    requiredDuringInsert: true,
-  );
-  static const VerificationMeta _recordDataMeta = const VerificationMeta(
-    'recordData',
-  );
-  @override
-  late final GeneratedColumn<String> recordData = GeneratedColumn<String>(
-    'record_data',
-    aliasedName,
-    false,
-    type: DriftSqlType.string,
-    requiredDuringInsert: true,
-  );
-  static const VerificationMeta _timestampMeta = const VerificationMeta(
-    'timestamp',
-  );
-  @override
-  late final GeneratedColumn<int> timestamp = GeneratedColumn<int>(
-    'timestamp',
-    aliasedName,
-    false,
-    type: DriftSqlType.int,
-    requiredDuringInsert: false,
-    defaultValue: const Constant(0),
-  );
-  @override
-  List<GeneratedColumn> get $columns => [
-    id,
-    auditedTable,
-    operation,
-    recordData,
-    timestamp,
-  ];
-  @override
-  String get aliasedName => _alias ?? actualTableName;
-  @override
-  String get actualTableName => $name;
-  static const String $name = 'audit_log';
-  @override
-  VerificationContext validateIntegrity(
-    Insertable<AuditLogData> instance, {
-    bool isInserting = false,
-  }) {
-    final context = VerificationContext();
-    final data = instance.toColumns(true);
-    if (data.containsKey('id')) {
-      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
-    }
-    if (data.containsKey('audited_table')) {
-      context.handle(
-        _auditedTableMeta,
-        auditedTable.isAcceptableOrUnknown(
-          data['audited_table']!,
-          _auditedTableMeta,
-        ),
-      );
-    } else if (isInserting) {
-      context.missing(_auditedTableMeta);
-    }
-    if (data.containsKey('operation')) {
-      context.handle(
-        _operationMeta,
-        operation.isAcceptableOrUnknown(data['operation']!, _operationMeta),
-      );
-    } else if (isInserting) {
-      context.missing(_operationMeta);
-    }
-    if (data.containsKey('record_data')) {
-      context.handle(
-        _recordDataMeta,
-        recordData.isAcceptableOrUnknown(data['record_data']!, _recordDataMeta),
-      );
-    } else if (isInserting) {
-      context.missing(_recordDataMeta);
-    }
-    if (data.containsKey('timestamp')) {
-      context.handle(
-        _timestampMeta,
-        timestamp.isAcceptableOrUnknown(data['timestamp']!, _timestampMeta),
-      );
-    }
-    return context;
-  }
-
-  @override
-  Set<GeneratedColumn> get $primaryKey => {id};
-  @override
-  AuditLogData map(Map<String, dynamic> data, {String? tablePrefix}) {
-    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
-    return AuditLogData(
-      id: attachedDatabase.typeMapping.read(
-        DriftSqlType.int,
-        data['${effectivePrefix}id'],
-      )!,
-      auditedTable: attachedDatabase.typeMapping.read(
-        DriftSqlType.string,
-        data['${effectivePrefix}audited_table'],
-      )!,
-      operation: attachedDatabase.typeMapping.read(
-        DriftSqlType.string,
-        data['${effectivePrefix}operation'],
-      )!,
-      recordData: attachedDatabase.typeMapping.read(
-        DriftSqlType.string,
-        data['${effectivePrefix}record_data'],
-      )!,
-      timestamp: attachedDatabase.typeMapping.read(
-        DriftSqlType.int,
-        data['${effectivePrefix}timestamp'],
-      )!,
-    );
-  }
-
-  @override
-  $AuditLogTable createAlias(String alias) {
-    return $AuditLogTable(attachedDatabase, alias);
-  }
-}
-
-class AuditLogData extends DataClass implements Insertable<AuditLogData> {
-  final int id;
-  final String auditedTable;
-  final String operation;
-  final String recordData;
-  final int timestamp;
-  const AuditLogData({
-    required this.id,
-    required this.auditedTable,
-    required this.operation,
-    required this.recordData,
-    required this.timestamp,
-  });
-  @override
-  Map<String, Expression> toColumns(bool nullToAbsent) {
-    final map = <String, Expression>{};
-    map['id'] = Variable<int>(id);
-    map['audited_table'] = Variable<String>(auditedTable);
-    map['operation'] = Variable<String>(operation);
-    map['record_data'] = Variable<String>(recordData);
-    map['timestamp'] = Variable<int>(timestamp);
-    return map;
-  }
-
-  AuditLogCompanion toCompanion(bool nullToAbsent) {
-    return AuditLogCompanion(
-      id: Value(id),
-      auditedTable: Value(auditedTable),
-      operation: Value(operation),
-      recordData: Value(recordData),
-      timestamp: Value(timestamp),
-    );
-  }
-
-  factory AuditLogData.fromJson(
-    Map<String, dynamic> json, {
-    ValueSerializer? serializer,
-  }) {
-    serializer ??= driftRuntimeOptions.defaultSerializer;
-    return AuditLogData(
-      id: serializer.fromJson<int>(json['id']),
-      auditedTable: serializer.fromJson<String>(json['auditedTable']),
-      operation: serializer.fromJson<String>(json['operation']),
-      recordData: serializer.fromJson<String>(json['recordData']),
-      timestamp: serializer.fromJson<int>(json['timestamp']),
-    );
-  }
-  @override
-  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
-    serializer ??= driftRuntimeOptions.defaultSerializer;
-    return <String, dynamic>{
-      'id': serializer.toJson<int>(id),
-      'auditedTable': serializer.toJson<String>(auditedTable),
-      'operation': serializer.toJson<String>(operation),
-      'recordData': serializer.toJson<String>(recordData),
-      'timestamp': serializer.toJson<int>(timestamp),
-    };
-  }
-
-  AuditLogData copyWith({
-    int? id,
-    String? auditedTable,
-    String? operation,
-    String? recordData,
-    int? timestamp,
-  }) => AuditLogData(
-    id: id ?? this.id,
-    auditedTable: auditedTable ?? this.auditedTable,
-    operation: operation ?? this.operation,
-    recordData: recordData ?? this.recordData,
-    timestamp: timestamp ?? this.timestamp,
-  );
-  AuditLogData copyWithCompanion(AuditLogCompanion data) {
-    return AuditLogData(
-      id: data.id.present ? data.id.value : this.id,
-      auditedTable: data.auditedTable.present
-          ? data.auditedTable.value
-          : this.auditedTable,
-      operation: data.operation.present ? data.operation.value : this.operation,
-      recordData: data.recordData.present
-          ? data.recordData.value
-          : this.recordData,
-      timestamp: data.timestamp.present ? data.timestamp.value : this.timestamp,
-    );
-  }
-
-  @override
-  String toString() {
-    return (StringBuffer('AuditLogData(')
-          ..write('id: $id, ')
-          ..write('auditedTable: $auditedTable, ')
-          ..write('operation: $operation, ')
-          ..write('recordData: $recordData, ')
-          ..write('timestamp: $timestamp')
-          ..write(')'))
-        .toString();
-  }
-
-  @override
-  int get hashCode =>
-      Object.hash(id, auditedTable, operation, recordData, timestamp);
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      (other is AuditLogData &&
-          other.id == this.id &&
-          other.auditedTable == this.auditedTable &&
-          other.operation == this.operation &&
-          other.recordData == this.recordData &&
-          other.timestamp == this.timestamp);
-}
-
-class AuditLogCompanion extends UpdateCompanion<AuditLogData> {
-  final Value<int> id;
-  final Value<String> auditedTable;
-  final Value<String> operation;
-  final Value<String> recordData;
-  final Value<int> timestamp;
-  const AuditLogCompanion({
-    this.id = const Value.absent(),
-    this.auditedTable = const Value.absent(),
-    this.operation = const Value.absent(),
-    this.recordData = const Value.absent(),
-    this.timestamp = const Value.absent(),
-  });
-  AuditLogCompanion.insert({
-    this.id = const Value.absent(),
-    required String auditedTable,
-    required String operation,
-    required String recordData,
-    this.timestamp = const Value.absent(),
-  }) : auditedTable = Value(auditedTable),
-       operation = Value(operation),
-       recordData = Value(recordData);
-  static Insertable<AuditLogData> custom({
-    Expression<int>? id,
-    Expression<String>? auditedTable,
-    Expression<String>? operation,
-    Expression<String>? recordData,
-    Expression<int>? timestamp,
-  }) {
-    return RawValuesInsertable({
-      if (id != null) 'id': id,
-      if (auditedTable != null) 'audited_table': auditedTable,
-      if (operation != null) 'operation': operation,
-      if (recordData != null) 'record_data': recordData,
-      if (timestamp != null) 'timestamp': timestamp,
-    });
-  }
-
-  AuditLogCompanion copyWith({
-    Value<int>? id,
-    Value<String>? auditedTable,
-    Value<String>? operation,
-    Value<String>? recordData,
-    Value<int>? timestamp,
-  }) {
-    return AuditLogCompanion(
-      id: id ?? this.id,
-      auditedTable: auditedTable ?? this.auditedTable,
-      operation: operation ?? this.operation,
-      recordData: recordData ?? this.recordData,
-      timestamp: timestamp ?? this.timestamp,
-    );
-  }
-
-  @override
-  Map<String, Expression> toColumns(bool nullToAbsent) {
-    final map = <String, Expression>{};
-    if (id.present) {
-      map['id'] = Variable<int>(id.value);
-    }
-    if (auditedTable.present) {
-      map['audited_table'] = Variable<String>(auditedTable.value);
-    }
-    if (operation.present) {
-      map['operation'] = Variable<String>(operation.value);
-    }
-    if (recordData.present) {
-      map['record_data'] = Variable<String>(recordData.value);
-    }
-    if (timestamp.present) {
-      map['timestamp'] = Variable<int>(timestamp.value);
-    }
-    return map;
-  }
-
-  @override
-  String toString() {
-    return (StringBuffer('AuditLogCompanion(')
-          ..write('id: $id, ')
-          ..write('auditedTable: $auditedTable, ')
-          ..write('operation: $operation, ')
-          ..write('recordData: $recordData, ')
-          ..write('timestamp: $timestamp')
+          ..write('key: $key, ')
+          ..write('value: $value')
           ..write(')'))
         .toString();
   }
@@ -1774,71 +1923,48 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
   late final $ControlUnitsTable controlUnits = $ControlUnitsTable(this);
-  late final $CuCandidateResultsTable cuCandidateResults =
-      $CuCandidateResultsTable(this);
-  late final $CandidateCumulativeTable candidateCumulative =
-      $CandidateCumulativeTable(this);
+  late final $CuCandidateCountsTable cuCandidateCounts =
+      $CuCandidateCountsTable(this);
+  late final $CandidateTotalsTable candidateTotals = $CandidateTotalsTable(
+    this,
+  );
+  late final $MessageLogTable messageLog = $MessageLogTable(this);
   late final $AppStateTable appState = $AppStateTable(this);
-  late final $AuditLogTable auditLog = $AuditLogTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
   @override
   List<DatabaseSchemaEntity> get allSchemaEntities => [
     controlUnits,
-    cuCandidateResults,
-    candidateCumulative,
+    cuCandidateCounts,
+    candidateTotals,
+    messageLog,
     appState,
-    auditLog,
   ];
 }
 
 typedef $$ControlUnitsTableCreateCompanionBuilder =
     ControlUnitsCompanion Function({
       Value<int> id,
-      required String controlUnitIp,
-      Value<int> controlUnitPort,
+      required String cuId,
+      Value<String> cuIp,
+      Value<int> cuPort,
       Value<int> totalCandidates,
-      Value<int> totalPolledVotes,
+      Value<int> totalVotes,
       Value<int> isConnected,
-      Value<int> lastConnectedTimestamp,
+      Value<int> lastSeenTimestamp,
     });
 typedef $$ControlUnitsTableUpdateCompanionBuilder =
     ControlUnitsCompanion Function({
       Value<int> id,
-      Value<String> controlUnitIp,
-      Value<int> controlUnitPort,
+      Value<String> cuId,
+      Value<String> cuIp,
+      Value<int> cuPort,
       Value<int> totalCandidates,
-      Value<int> totalPolledVotes,
+      Value<int> totalVotes,
       Value<int> isConnected,
-      Value<int> lastConnectedTimestamp,
+      Value<int> lastSeenTimestamp,
     });
-
-final class $$ControlUnitsTableReferences
-    extends BaseReferences<_$AppDatabase, $ControlUnitsTable, ControlUnit> {
-  $$ControlUnitsTableReferences(super.$_db, super.$_table, super.$_typedResult);
-
-  static MultiTypedResultKey<$CuCandidateResultsTable, List<CuCandidateResult>>
-  _cuCandidateResultsRefsTable(_$AppDatabase db) =>
-      MultiTypedResultKey.fromTable(
-        db.cuCandidateResults,
-        aliasName: 'control_units__id__cu_candidate_results__control_unit_id',
-      );
-
-  $$CuCandidateResultsTableProcessedTableManager get cuCandidateResultsRefs {
-    final manager = $$CuCandidateResultsTableTableManager(
-      $_db,
-      $_db.cuCandidateResults,
-    ).filter((f) => f.controlUnitId.id.sqlEquals($_itemColumn<int>('id')!));
-
-    final cache = $_typedResult.readTableOrNull(
-      _cuCandidateResultsRefsTable($_db),
-    );
-    return ProcessedTableManager(
-      manager.$state.copyWith(prefetchedData: cache),
-    );
-  }
-}
 
 class $$ControlUnitsTableFilterComposer
     extends Composer<_$AppDatabase, $ControlUnitsTable> {
@@ -1854,13 +1980,18 @@ class $$ControlUnitsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
-  ColumnFilters<String> get controlUnitIp => $composableBuilder(
-    column: $table.controlUnitIp,
+  ColumnFilters<String> get cuId => $composableBuilder(
+    column: $table.cuId,
     builder: (column) => ColumnFilters(column),
   );
 
-  ColumnFilters<int> get controlUnitPort => $composableBuilder(
-    column: $table.controlUnitPort,
+  ColumnFilters<String> get cuIp => $composableBuilder(
+    column: $table.cuIp,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get cuPort => $composableBuilder(
+    column: $table.cuPort,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -1869,8 +2000,8 @@ class $$ControlUnitsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
-  ColumnFilters<int> get totalPolledVotes => $composableBuilder(
-    column: $table.totalPolledVotes,
+  ColumnFilters<int> get totalVotes => $composableBuilder(
+    column: $table.totalVotes,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -1879,35 +2010,10 @@ class $$ControlUnitsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
-  ColumnFilters<int> get lastConnectedTimestamp => $composableBuilder(
-    column: $table.lastConnectedTimestamp,
+  ColumnFilters<int> get lastSeenTimestamp => $composableBuilder(
+    column: $table.lastSeenTimestamp,
     builder: (column) => ColumnFilters(column),
   );
-
-  Expression<bool> cuCandidateResultsRefs(
-    Expression<bool> Function($$CuCandidateResultsTableFilterComposer f) f,
-  ) {
-    final $$CuCandidateResultsTableFilterComposer composer = $composerBuilder(
-      composer: this,
-      getCurrentColumn: (t) => t.id,
-      referencedTable: $db.cuCandidateResults,
-      getReferencedColumn: (t) => t.controlUnitId,
-      builder:
-          (
-            joinBuilder, {
-            $addJoinBuilderToRootComposer,
-            $removeJoinBuilderFromRootComposer,
-          }) => $$CuCandidateResultsTableFilterComposer(
-            $db: $db,
-            $table: $db.cuCandidateResults,
-            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-            joinBuilder: joinBuilder,
-            $removeJoinBuilderFromRootComposer:
-                $removeJoinBuilderFromRootComposer,
-          ),
-    );
-    return f(composer);
-  }
 }
 
 class $$ControlUnitsTableOrderingComposer
@@ -1924,13 +2030,18 @@ class $$ControlUnitsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
-  ColumnOrderings<String> get controlUnitIp => $composableBuilder(
-    column: $table.controlUnitIp,
+  ColumnOrderings<String> get cuId => $composableBuilder(
+    column: $table.cuId,
     builder: (column) => ColumnOrderings(column),
   );
 
-  ColumnOrderings<int> get controlUnitPort => $composableBuilder(
-    column: $table.controlUnitPort,
+  ColumnOrderings<String> get cuIp => $composableBuilder(
+    column: $table.cuIp,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get cuPort => $composableBuilder(
+    column: $table.cuPort,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -1939,8 +2050,8 @@ class $$ControlUnitsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
-  ColumnOrderings<int> get totalPolledVotes => $composableBuilder(
-    column: $table.totalPolledVotes,
+  ColumnOrderings<int> get totalVotes => $composableBuilder(
+    column: $table.totalVotes,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -1949,8 +2060,8 @@ class $$ControlUnitsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
-  ColumnOrderings<int> get lastConnectedTimestamp => $composableBuilder(
-    column: $table.lastConnectedTimestamp,
+  ColumnOrderings<int> get lastSeenTimestamp => $composableBuilder(
+    column: $table.lastSeenTimestamp,
     builder: (column) => ColumnOrderings(column),
   );
 }
@@ -1967,23 +2078,22 @@ class $$ControlUnitsTableAnnotationComposer
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
-  GeneratedColumn<String> get controlUnitIp => $composableBuilder(
-    column: $table.controlUnitIp,
-    builder: (column) => column,
-  );
+  GeneratedColumn<String> get cuId =>
+      $composableBuilder(column: $table.cuId, builder: (column) => column);
 
-  GeneratedColumn<int> get controlUnitPort => $composableBuilder(
-    column: $table.controlUnitPort,
-    builder: (column) => column,
-  );
+  GeneratedColumn<String> get cuIp =>
+      $composableBuilder(column: $table.cuIp, builder: (column) => column);
+
+  GeneratedColumn<int> get cuPort =>
+      $composableBuilder(column: $table.cuPort, builder: (column) => column);
 
   GeneratedColumn<int> get totalCandidates => $composableBuilder(
     column: $table.totalCandidates,
     builder: (column) => column,
   );
 
-  GeneratedColumn<int> get totalPolledVotes => $composableBuilder(
-    column: $table.totalPolledVotes,
+  GeneratedColumn<int> get totalVotes => $composableBuilder(
+    column: $table.totalVotes,
     builder: (column) => column,
   );
 
@@ -1992,36 +2102,10 @@ class $$ControlUnitsTableAnnotationComposer
     builder: (column) => column,
   );
 
-  GeneratedColumn<int> get lastConnectedTimestamp => $composableBuilder(
-    column: $table.lastConnectedTimestamp,
+  GeneratedColumn<int> get lastSeenTimestamp => $composableBuilder(
+    column: $table.lastSeenTimestamp,
     builder: (column) => column,
   );
-
-  Expression<T> cuCandidateResultsRefs<T extends Object>(
-    Expression<T> Function($$CuCandidateResultsTableAnnotationComposer a) f,
-  ) {
-    final $$CuCandidateResultsTableAnnotationComposer composer =
-        $composerBuilder(
-          composer: this,
-          getCurrentColumn: (t) => t.id,
-          referencedTable: $db.cuCandidateResults,
-          getReferencedColumn: (t) => t.controlUnitId,
-          builder:
-              (
-                joinBuilder, {
-                $addJoinBuilderToRootComposer,
-                $removeJoinBuilderFromRootComposer,
-              }) => $$CuCandidateResultsTableAnnotationComposer(
-                $db: $db,
-                $table: $db.cuCandidateResults,
-                $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-                joinBuilder: joinBuilder,
-                $removeJoinBuilderFromRootComposer:
-                    $removeJoinBuilderFromRootComposer,
-              ),
-        );
-    return f(composer);
-  }
 }
 
 class $$ControlUnitsTableTableManager
@@ -2035,9 +2119,12 @@ class $$ControlUnitsTableTableManager
           $$ControlUnitsTableAnnotationComposer,
           $$ControlUnitsTableCreateCompanionBuilder,
           $$ControlUnitsTableUpdateCompanionBuilder,
-          (ControlUnit, $$ControlUnitsTableReferences),
+          (
+            ControlUnit,
+            BaseReferences<_$AppDatabase, $ControlUnitsTable, ControlUnit>,
+          ),
           ControlUnit,
-          PrefetchHooks Function({bool cuCandidateResultsRefs})
+          PrefetchHooks Function()
         > {
   $$ControlUnitsTableTableManager(_$AppDatabase db, $ControlUnitsTable table)
     : super(
@@ -2053,81 +2140,56 @@ class $$ControlUnitsTableTableManager
           updateCompanionCallback:
               ({
                 Value<int> id = const Value.absent(),
-                Value<String> controlUnitIp = const Value.absent(),
-                Value<int> controlUnitPort = const Value.absent(),
+                Value<String> cuId = const Value.absent(),
+                Value<String> cuIp = const Value.absent(),
+                Value<int> cuPort = const Value.absent(),
                 Value<int> totalCandidates = const Value.absent(),
-                Value<int> totalPolledVotes = const Value.absent(),
+                Value<int> totalVotes = const Value.absent(),
                 Value<int> isConnected = const Value.absent(),
-                Value<int> lastConnectedTimestamp = const Value.absent(),
+                Value<int> lastSeenTimestamp = const Value.absent(),
               }) => ControlUnitsCompanion(
                 id: id,
-                controlUnitIp: controlUnitIp,
-                controlUnitPort: controlUnitPort,
+                cuId: cuId,
+                cuIp: cuIp,
+                cuPort: cuPort,
                 totalCandidates: totalCandidates,
-                totalPolledVotes: totalPolledVotes,
+                totalVotes: totalVotes,
                 isConnected: isConnected,
-                lastConnectedTimestamp: lastConnectedTimestamp,
+                lastSeenTimestamp: lastSeenTimestamp,
               ),
           createCompanionCallback:
               ({
                 Value<int> id = const Value.absent(),
-                required String controlUnitIp,
-                Value<int> controlUnitPort = const Value.absent(),
+                required String cuId,
+                Value<String> cuIp = const Value.absent(),
+                Value<int> cuPort = const Value.absent(),
                 Value<int> totalCandidates = const Value.absent(),
-                Value<int> totalPolledVotes = const Value.absent(),
+                Value<int> totalVotes = const Value.absent(),
                 Value<int> isConnected = const Value.absent(),
-                Value<int> lastConnectedTimestamp = const Value.absent(),
+                Value<int> lastSeenTimestamp = const Value.absent(),
               }) => ControlUnitsCompanion.insert(
                 id: id,
-                controlUnitIp: controlUnitIp,
-                controlUnitPort: controlUnitPort,
+                cuId: cuId,
+                cuIp: cuIp,
+                cuPort: cuPort,
                 totalCandidates: totalCandidates,
-                totalPolledVotes: totalPolledVotes,
+                totalVotes: totalVotes,
                 isConnected: isConnected,
-                lastConnectedTimestamp: lastConnectedTimestamp,
+                lastSeenTimestamp: lastSeenTimestamp,
               ),
           withReferenceMapper: (p0) => p0
               .map(
                 (e) => (
                   e.readTable<$ControlUnitsTable, ControlUnit>(table),
-                  $$ControlUnitsTableReferences(db, table, e),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $ControlUnitsTable,
+                    ControlUnit
+                  >(db, table, e),
                 ),
               )
               .toList(),
-          prefetchHooksCallback: ({cuCandidateResultsRefs = false}) {
-            return PrefetchHooks(
-              db: db,
-              explicitlyWatchedTables: [
-                if (cuCandidateResultsRefs) db.cuCandidateResults,
-              ],
-              addJoins: null,
-              getPrefetchedDataCallback: (items) async {
-                return [
-                  if (cuCandidateResultsRefs)
-                    await $_getPrefetchedData<
-                      ControlUnit,
-                      $ControlUnitsTable,
-                      CuCandidateResult
-                    >(
-                      currentTable: table,
-                      referencedTable: $$ControlUnitsTableReferences
-                          ._cuCandidateResultsRefsTable(db),
-                      managerFromTypedResult: (p0) =>
-                          $$ControlUnitsTableReferences(
-                            db,
-                            table,
-                            p0,
-                          ).cuCandidateResultsRefs,
-                      referencedItemsForCurrentItem: (item, referencedItems) =>
-                          referencedItems.where(
-                            (e) => e.controlUnitId == item.id,
-                          ),
-                      typedResults: items,
-                    ),
-                ];
-              },
-            );
-          },
+          prefetchHooksCallback: null,
         ),
       );
 }
@@ -2142,62 +2204,33 @@ typedef $$ControlUnitsTableProcessedTableManager =
       $$ControlUnitsTableAnnotationComposer,
       $$ControlUnitsTableCreateCompanionBuilder,
       $$ControlUnitsTableUpdateCompanionBuilder,
-      (ControlUnit, $$ControlUnitsTableReferences),
+      (
+        ControlUnit,
+        BaseReferences<_$AppDatabase, $ControlUnitsTable, ControlUnit>,
+      ),
       ControlUnit,
-      PrefetchHooks Function({bool cuCandidateResultsRefs})
+      PrefetchHooks Function()
     >;
-typedef $$CuCandidateResultsTableCreateCompanionBuilder =
-    CuCandidateResultsCompanion Function({
+typedef $$CuCandidateCountsTableCreateCompanionBuilder =
+    CuCandidateCountsCompanion Function({
       Value<int> id,
-      required int controlUnitId,
+      required String cuId,
       required String candidateName,
       Value<int> voteCount,
-      Value<int> receivedTimestamp,
+      Value<int> updatedTimestamp,
     });
-typedef $$CuCandidateResultsTableUpdateCompanionBuilder =
-    CuCandidateResultsCompanion Function({
+typedef $$CuCandidateCountsTableUpdateCompanionBuilder =
+    CuCandidateCountsCompanion Function({
       Value<int> id,
-      Value<int> controlUnitId,
+      Value<String> cuId,
       Value<String> candidateName,
       Value<int> voteCount,
-      Value<int> receivedTimestamp,
+      Value<int> updatedTimestamp,
     });
 
-final class $$CuCandidateResultsTableReferences
-    extends
-        BaseReferences<
-          _$AppDatabase,
-          $CuCandidateResultsTable,
-          CuCandidateResult
-        > {
-  $$CuCandidateResultsTableReferences(
-    super.$_db,
-    super.$_table,
-    super.$_typedResult,
-  );
-
-  static $ControlUnitsTable _controlUnitIdTable(_$AppDatabase db) => db
-      .controlUnits
-      .createAlias('cu_candidate_results__control_unit_id__control_units__id');
-
-  $$ControlUnitsTableProcessedTableManager get controlUnitId {
-    final $_column = $_itemColumn<int>('control_unit_id')!;
-
-    final manager = $$ControlUnitsTableTableManager(
-      $_db,
-      $_db.controlUnits,
-    ).filter((f) => f.id.sqlEquals($_column));
-    final item = $_typedResult.readTableOrNull(_controlUnitIdTable($_db));
-    if (item == null) return manager;
-    return ProcessedTableManager(
-      manager.$state.copyWith(prefetchedData: [item]),
-    );
-  }
-}
-
-class $$CuCandidateResultsTableFilterComposer
-    extends Composer<_$AppDatabase, $CuCandidateResultsTable> {
-  $$CuCandidateResultsTableFilterComposer({
+class $$CuCandidateCountsTableFilterComposer
+    extends Composer<_$AppDatabase, $CuCandidateCountsTable> {
+  $$CuCandidateCountsTableFilterComposer({
     required super.$db,
     required super.$table,
     super.joinBuilder,
@@ -2206,6 +2239,11 @@ class $$CuCandidateResultsTableFilterComposer
   });
   ColumnFilters<int> get id => $composableBuilder(
     column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get cuId => $composableBuilder(
+    column: $table.cuId,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -2219,38 +2257,15 @@ class $$CuCandidateResultsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
-  ColumnFilters<int> get receivedTimestamp => $composableBuilder(
-    column: $table.receivedTimestamp,
+  ColumnFilters<int> get updatedTimestamp => $composableBuilder(
+    column: $table.updatedTimestamp,
     builder: (column) => ColumnFilters(column),
   );
-
-  $$ControlUnitsTableFilterComposer get controlUnitId {
-    final $$ControlUnitsTableFilterComposer composer = $composerBuilder(
-      composer: this,
-      getCurrentColumn: (t) => t.controlUnitId,
-      referencedTable: $db.controlUnits,
-      getReferencedColumn: (t) => t.id,
-      builder:
-          (
-            joinBuilder, {
-            $addJoinBuilderToRootComposer,
-            $removeJoinBuilderFromRootComposer,
-          }) => $$ControlUnitsTableFilterComposer(
-            $db: $db,
-            $table: $db.controlUnits,
-            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-            joinBuilder: joinBuilder,
-            $removeJoinBuilderFromRootComposer:
-                $removeJoinBuilderFromRootComposer,
-          ),
-    );
-    return composer;
-  }
 }
 
-class $$CuCandidateResultsTableOrderingComposer
-    extends Composer<_$AppDatabase, $CuCandidateResultsTable> {
-  $$CuCandidateResultsTableOrderingComposer({
+class $$CuCandidateCountsTableOrderingComposer
+    extends Composer<_$AppDatabase, $CuCandidateCountsTable> {
+  $$CuCandidateCountsTableOrderingComposer({
     required super.$db,
     required super.$table,
     super.joinBuilder,
@@ -2259,6 +2274,11 @@ class $$CuCandidateResultsTableOrderingComposer
   });
   ColumnOrderings<int> get id => $composableBuilder(
     column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get cuId => $composableBuilder(
+    column: $table.cuId,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -2272,38 +2292,15 @@ class $$CuCandidateResultsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
-  ColumnOrderings<int> get receivedTimestamp => $composableBuilder(
-    column: $table.receivedTimestamp,
+  ColumnOrderings<int> get updatedTimestamp => $composableBuilder(
+    column: $table.updatedTimestamp,
     builder: (column) => ColumnOrderings(column),
   );
-
-  $$ControlUnitsTableOrderingComposer get controlUnitId {
-    final $$ControlUnitsTableOrderingComposer composer = $composerBuilder(
-      composer: this,
-      getCurrentColumn: (t) => t.controlUnitId,
-      referencedTable: $db.controlUnits,
-      getReferencedColumn: (t) => t.id,
-      builder:
-          (
-            joinBuilder, {
-            $addJoinBuilderToRootComposer,
-            $removeJoinBuilderFromRootComposer,
-          }) => $$ControlUnitsTableOrderingComposer(
-            $db: $db,
-            $table: $db.controlUnits,
-            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-            joinBuilder: joinBuilder,
-            $removeJoinBuilderFromRootComposer:
-                $removeJoinBuilderFromRootComposer,
-          ),
-    );
-    return composer;
-  }
 }
 
-class $$CuCandidateResultsTableAnnotationComposer
-    extends Composer<_$AppDatabase, $CuCandidateResultsTable> {
-  $$CuCandidateResultsTableAnnotationComposer({
+class $$CuCandidateCountsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $CuCandidateCountsTable> {
+  $$CuCandidateCountsTableAnnotationComposer({
     required super.$db,
     required super.$table,
     super.joinBuilder,
@@ -2313,6 +2310,9 @@ class $$CuCandidateResultsTableAnnotationComposer
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
+  GeneratedColumn<String> get cuId =>
+      $composableBuilder(column: $table.cuId, builder: (column) => column);
+
   GeneratedColumn<String> get candidateName => $composableBuilder(
     column: $table.candidateName,
     builder: (column) => column,
@@ -2321,183 +2321,134 @@ class $$CuCandidateResultsTableAnnotationComposer
   GeneratedColumn<int> get voteCount =>
       $composableBuilder(column: $table.voteCount, builder: (column) => column);
 
-  GeneratedColumn<int> get receivedTimestamp => $composableBuilder(
-    column: $table.receivedTimestamp,
+  GeneratedColumn<int> get updatedTimestamp => $composableBuilder(
+    column: $table.updatedTimestamp,
     builder: (column) => column,
   );
-
-  $$ControlUnitsTableAnnotationComposer get controlUnitId {
-    final $$ControlUnitsTableAnnotationComposer composer = $composerBuilder(
-      composer: this,
-      getCurrentColumn: (t) => t.controlUnitId,
-      referencedTable: $db.controlUnits,
-      getReferencedColumn: (t) => t.id,
-      builder:
-          (
-            joinBuilder, {
-            $addJoinBuilderToRootComposer,
-            $removeJoinBuilderFromRootComposer,
-          }) => $$ControlUnitsTableAnnotationComposer(
-            $db: $db,
-            $table: $db.controlUnits,
-            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
-            joinBuilder: joinBuilder,
-            $removeJoinBuilderFromRootComposer:
-                $removeJoinBuilderFromRootComposer,
-          ),
-    );
-    return composer;
-  }
 }
 
-class $$CuCandidateResultsTableTableManager
+class $$CuCandidateCountsTableTableManager
     extends
         RootTableManager<
           _$AppDatabase,
-          $CuCandidateResultsTable,
-          CuCandidateResult,
-          $$CuCandidateResultsTableFilterComposer,
-          $$CuCandidateResultsTableOrderingComposer,
-          $$CuCandidateResultsTableAnnotationComposer,
-          $$CuCandidateResultsTableCreateCompanionBuilder,
-          $$CuCandidateResultsTableUpdateCompanionBuilder,
-          (CuCandidateResult, $$CuCandidateResultsTableReferences),
-          CuCandidateResult,
-          PrefetchHooks Function({bool controlUnitId})
+          $CuCandidateCountsTable,
+          CuCandidateCount,
+          $$CuCandidateCountsTableFilterComposer,
+          $$CuCandidateCountsTableOrderingComposer,
+          $$CuCandidateCountsTableAnnotationComposer,
+          $$CuCandidateCountsTableCreateCompanionBuilder,
+          $$CuCandidateCountsTableUpdateCompanionBuilder,
+          (
+            CuCandidateCount,
+            BaseReferences<
+              _$AppDatabase,
+              $CuCandidateCountsTable,
+              CuCandidateCount
+            >,
+          ),
+          CuCandidateCount,
+          PrefetchHooks Function()
         > {
-  $$CuCandidateResultsTableTableManager(
+  $$CuCandidateCountsTableTableManager(
     _$AppDatabase db,
-    $CuCandidateResultsTable table,
+    $CuCandidateCountsTable table,
   ) : super(
         TableManagerState(
           db: db,
           table: table,
           createFilteringComposer: () =>
-              $$CuCandidateResultsTableFilterComposer($db: db, $table: table),
+              $$CuCandidateCountsTableFilterComposer($db: db, $table: table),
           createOrderingComposer: () =>
-              $$CuCandidateResultsTableOrderingComposer($db: db, $table: table),
+              $$CuCandidateCountsTableOrderingComposer($db: db, $table: table),
           createComputedFieldComposer: () =>
-              $$CuCandidateResultsTableAnnotationComposer(
+              $$CuCandidateCountsTableAnnotationComposer(
                 $db: db,
                 $table: table,
               ),
           updateCompanionCallback:
               ({
                 Value<int> id = const Value.absent(),
-                Value<int> controlUnitId = const Value.absent(),
+                Value<String> cuId = const Value.absent(),
                 Value<String> candidateName = const Value.absent(),
                 Value<int> voteCount = const Value.absent(),
-                Value<int> receivedTimestamp = const Value.absent(),
-              }) => CuCandidateResultsCompanion(
+                Value<int> updatedTimestamp = const Value.absent(),
+              }) => CuCandidateCountsCompanion(
                 id: id,
-                controlUnitId: controlUnitId,
+                cuId: cuId,
                 candidateName: candidateName,
                 voteCount: voteCount,
-                receivedTimestamp: receivedTimestamp,
+                updatedTimestamp: updatedTimestamp,
               ),
           createCompanionCallback:
               ({
                 Value<int> id = const Value.absent(),
-                required int controlUnitId,
+                required String cuId,
                 required String candidateName,
                 Value<int> voteCount = const Value.absent(),
-                Value<int> receivedTimestamp = const Value.absent(),
-              }) => CuCandidateResultsCompanion.insert(
+                Value<int> updatedTimestamp = const Value.absent(),
+              }) => CuCandidateCountsCompanion.insert(
                 id: id,
-                controlUnitId: controlUnitId,
+                cuId: cuId,
                 candidateName: candidateName,
                 voteCount: voteCount,
-                receivedTimestamp: receivedTimestamp,
+                updatedTimestamp: updatedTimestamp,
               ),
           withReferenceMapper: (p0) => p0
               .map(
                 (e) => (
-                  e.readTable<$CuCandidateResultsTable, CuCandidateResult>(
-                    table,
-                  ),
-                  $$CuCandidateResultsTableReferences(db, table, e),
+                  e.readTable<$CuCandidateCountsTable, CuCandidateCount>(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $CuCandidateCountsTable,
+                    CuCandidateCount
+                  >(db, table, e),
                 ),
               )
               .toList(),
-          prefetchHooksCallback: ({controlUnitId = false}) {
-            return PrefetchHooks(
-              db: db,
-              explicitlyWatchedTables: [],
-              addJoins:
-                  <
-                    T extends TableManagerState<
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic
-                    >
-                  >(state) {
-                    if (controlUnitId) {
-                      state =
-                          state.withJoin(
-                                currentTable: table,
-                                currentColumn: table.controlUnitId,
-                                referencedTable:
-                                    $$CuCandidateResultsTableReferences
-                                        ._controlUnitIdTable(db),
-                                referencedColumn:
-                                    $$CuCandidateResultsTableReferences
-                                        ._controlUnitIdTable(db)
-                                        .id,
-                              )
-                              as T;
-                    }
-
-                    return state;
-                  },
-              getPrefetchedDataCallback: (items) async {
-                return [];
-              },
-            );
-          },
+          prefetchHooksCallback: null,
         ),
       );
 }
 
-typedef $$CuCandidateResultsTableProcessedTableManager =
+typedef $$CuCandidateCountsTableProcessedTableManager =
     ProcessedTableManager<
       _$AppDatabase,
-      $CuCandidateResultsTable,
-      CuCandidateResult,
-      $$CuCandidateResultsTableFilterComposer,
-      $$CuCandidateResultsTableOrderingComposer,
-      $$CuCandidateResultsTableAnnotationComposer,
-      $$CuCandidateResultsTableCreateCompanionBuilder,
-      $$CuCandidateResultsTableUpdateCompanionBuilder,
-      (CuCandidateResult, $$CuCandidateResultsTableReferences),
-      CuCandidateResult,
-      PrefetchHooks Function({bool controlUnitId})
+      $CuCandidateCountsTable,
+      CuCandidateCount,
+      $$CuCandidateCountsTableFilterComposer,
+      $$CuCandidateCountsTableOrderingComposer,
+      $$CuCandidateCountsTableAnnotationComposer,
+      $$CuCandidateCountsTableCreateCompanionBuilder,
+      $$CuCandidateCountsTableUpdateCompanionBuilder,
+      (
+        CuCandidateCount,
+        BaseReferences<
+          _$AppDatabase,
+          $CuCandidateCountsTable,
+          CuCandidateCount
+        >,
+      ),
+      CuCandidateCount,
+      PrefetchHooks Function()
     >;
-typedef $$CandidateCumulativeTableCreateCompanionBuilder =
-    CandidateCumulativeCompanion Function({
+typedef $$CandidateTotalsTableCreateCompanionBuilder =
+    CandidateTotalsCompanion Function({
       required String candidateName,
-      Value<int> cumulativeVotes,
+      Value<int> totalVotes,
       Value<int> updatedTimestamp,
       Value<int> rowid,
     });
-typedef $$CandidateCumulativeTableUpdateCompanionBuilder =
-    CandidateCumulativeCompanion Function({
+typedef $$CandidateTotalsTableUpdateCompanionBuilder =
+    CandidateTotalsCompanion Function({
       Value<String> candidateName,
-      Value<int> cumulativeVotes,
+      Value<int> totalVotes,
       Value<int> updatedTimestamp,
       Value<int> rowid,
     });
 
-class $$CandidateCumulativeTableFilterComposer
-    extends Composer<_$AppDatabase, $CandidateCumulativeTable> {
-  $$CandidateCumulativeTableFilterComposer({
+class $$CandidateTotalsTableFilterComposer
+    extends Composer<_$AppDatabase, $CandidateTotalsTable> {
+  $$CandidateTotalsTableFilterComposer({
     required super.$db,
     required super.$table,
     super.joinBuilder,
@@ -2509,8 +2460,8 @@ class $$CandidateCumulativeTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
-  ColumnFilters<int> get cumulativeVotes => $composableBuilder(
-    column: $table.cumulativeVotes,
+  ColumnFilters<int> get totalVotes => $composableBuilder(
+    column: $table.totalVotes,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -2520,9 +2471,9 @@ class $$CandidateCumulativeTableFilterComposer
   );
 }
 
-class $$CandidateCumulativeTableOrderingComposer
-    extends Composer<_$AppDatabase, $CandidateCumulativeTable> {
-  $$CandidateCumulativeTableOrderingComposer({
+class $$CandidateTotalsTableOrderingComposer
+    extends Composer<_$AppDatabase, $CandidateTotalsTable> {
+  $$CandidateTotalsTableOrderingComposer({
     required super.$db,
     required super.$table,
     super.joinBuilder,
@@ -2534,8 +2485,8 @@ class $$CandidateCumulativeTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
-  ColumnOrderings<int> get cumulativeVotes => $composableBuilder(
-    column: $table.cumulativeVotes,
+  ColumnOrderings<int> get totalVotes => $composableBuilder(
+    column: $table.totalVotes,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -2545,9 +2496,9 @@ class $$CandidateCumulativeTableOrderingComposer
   );
 }
 
-class $$CandidateCumulativeTableAnnotationComposer
-    extends Composer<_$AppDatabase, $CandidateCumulativeTable> {
-  $$CandidateCumulativeTableAnnotationComposer({
+class $$CandidateTotalsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $CandidateTotalsTable> {
+  $$CandidateTotalsTableAnnotationComposer({
     required super.$db,
     required super.$table,
     super.joinBuilder,
@@ -2559,8 +2510,8 @@ class $$CandidateCumulativeTableAnnotationComposer
     builder: (column) => column,
   );
 
-  GeneratedColumn<int> get cumulativeVotes => $composableBuilder(
-    column: $table.cumulativeVotes,
+  GeneratedColumn<int> get totalVotes => $composableBuilder(
+    column: $table.totalVotes,
     builder: (column) => column,
   );
 
@@ -2570,82 +2521,73 @@ class $$CandidateCumulativeTableAnnotationComposer
   );
 }
 
-class $$CandidateCumulativeTableTableManager
+class $$CandidateTotalsTableTableManager
     extends
         RootTableManager<
           _$AppDatabase,
-          $CandidateCumulativeTable,
-          CandidateCumulativeData,
-          $$CandidateCumulativeTableFilterComposer,
-          $$CandidateCumulativeTableOrderingComposer,
-          $$CandidateCumulativeTableAnnotationComposer,
-          $$CandidateCumulativeTableCreateCompanionBuilder,
-          $$CandidateCumulativeTableUpdateCompanionBuilder,
+          $CandidateTotalsTable,
+          CandidateTotal,
+          $$CandidateTotalsTableFilterComposer,
+          $$CandidateTotalsTableOrderingComposer,
+          $$CandidateTotalsTableAnnotationComposer,
+          $$CandidateTotalsTableCreateCompanionBuilder,
+          $$CandidateTotalsTableUpdateCompanionBuilder,
           (
-            CandidateCumulativeData,
+            CandidateTotal,
             BaseReferences<
               _$AppDatabase,
-              $CandidateCumulativeTable,
-              CandidateCumulativeData
+              $CandidateTotalsTable,
+              CandidateTotal
             >,
           ),
-          CandidateCumulativeData,
+          CandidateTotal,
           PrefetchHooks Function()
         > {
-  $$CandidateCumulativeTableTableManager(
+  $$CandidateTotalsTableTableManager(
     _$AppDatabase db,
-    $CandidateCumulativeTable table,
+    $CandidateTotalsTable table,
   ) : super(
         TableManagerState(
           db: db,
           table: table,
           createFilteringComposer: () =>
-              $$CandidateCumulativeTableFilterComposer($db: db, $table: table),
+              $$CandidateTotalsTableFilterComposer($db: db, $table: table),
           createOrderingComposer: () =>
-              $$CandidateCumulativeTableOrderingComposer(
-                $db: db,
-                $table: table,
-              ),
+              $$CandidateTotalsTableOrderingComposer($db: db, $table: table),
           createComputedFieldComposer: () =>
-              $$CandidateCumulativeTableAnnotationComposer(
-                $db: db,
-                $table: table,
-              ),
+              $$CandidateTotalsTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback:
               ({
                 Value<String> candidateName = const Value.absent(),
-                Value<int> cumulativeVotes = const Value.absent(),
+                Value<int> totalVotes = const Value.absent(),
                 Value<int> updatedTimestamp = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
-              }) => CandidateCumulativeCompanion(
+              }) => CandidateTotalsCompanion(
                 candidateName: candidateName,
-                cumulativeVotes: cumulativeVotes,
+                totalVotes: totalVotes,
                 updatedTimestamp: updatedTimestamp,
                 rowid: rowid,
               ),
           createCompanionCallback:
               ({
                 required String candidateName,
-                Value<int> cumulativeVotes = const Value.absent(),
+                Value<int> totalVotes = const Value.absent(),
                 Value<int> updatedTimestamp = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
-              }) => CandidateCumulativeCompanion.insert(
+              }) => CandidateTotalsCompanion.insert(
                 candidateName: candidateName,
-                cumulativeVotes: cumulativeVotes,
+                totalVotes: totalVotes,
                 updatedTimestamp: updatedTimestamp,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
               .map(
                 (e) => (
-                  e.readTable<
-                    $CandidateCumulativeTable,
-                    CandidateCumulativeData
-                  >(table),
+                  e.readTable<$CandidateTotalsTable, CandidateTotal>(table),
                   BaseReferences<
                     _$AppDatabase,
-                    $CandidateCumulativeTable,
-                    CandidateCumulativeData
+                    $CandidateTotalsTable,
+                    CandidateTotal
                   >(db, table, e),
                 ),
               )
@@ -2655,38 +2597,300 @@ class $$CandidateCumulativeTableTableManager
       );
 }
 
-typedef $$CandidateCumulativeTableProcessedTableManager =
+typedef $$CandidateTotalsTableProcessedTableManager =
     ProcessedTableManager<
       _$AppDatabase,
-      $CandidateCumulativeTable,
-      CandidateCumulativeData,
-      $$CandidateCumulativeTableFilterComposer,
-      $$CandidateCumulativeTableOrderingComposer,
-      $$CandidateCumulativeTableAnnotationComposer,
-      $$CandidateCumulativeTableCreateCompanionBuilder,
-      $$CandidateCumulativeTableUpdateCompanionBuilder,
+      $CandidateTotalsTable,
+      CandidateTotal,
+      $$CandidateTotalsTableFilterComposer,
+      $$CandidateTotalsTableOrderingComposer,
+      $$CandidateTotalsTableAnnotationComposer,
+      $$CandidateTotalsTableCreateCompanionBuilder,
+      $$CandidateTotalsTableUpdateCompanionBuilder,
       (
-        CandidateCumulativeData,
-        BaseReferences<
-          _$AppDatabase,
-          $CandidateCumulativeTable,
-          CandidateCumulativeData
-        >,
+        CandidateTotal,
+        BaseReferences<_$AppDatabase, $CandidateTotalsTable, CandidateTotal>,
       ),
-      CandidateCumulativeData,
+      CandidateTotal,
+      PrefetchHooks Function()
+    >;
+typedef $$MessageLogTableCreateCompanionBuilder =
+    MessageLogCompanion Function({
+      Value<int> id,
+      required String messageId,
+      required String cuId,
+      required String messageType,
+      required String payload,
+      Value<String> status,
+      Value<int> receivedTimestamp,
+      Value<int> processedTimestamp,
+    });
+typedef $$MessageLogTableUpdateCompanionBuilder =
+    MessageLogCompanion Function({
+      Value<int> id,
+      Value<String> messageId,
+      Value<String> cuId,
+      Value<String> messageType,
+      Value<String> payload,
+      Value<String> status,
+      Value<int> receivedTimestamp,
+      Value<int> processedTimestamp,
+    });
+
+class $$MessageLogTableFilterComposer
+    extends Composer<_$AppDatabase, $MessageLogTable> {
+  $$MessageLogTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get messageId => $composableBuilder(
+    column: $table.messageId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get cuId => $composableBuilder(
+    column: $table.cuId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get messageType => $composableBuilder(
+    column: $table.messageType,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get payload => $composableBuilder(
+    column: $table.payload,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get receivedTimestamp => $composableBuilder(
+    column: $table.receivedTimestamp,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get processedTimestamp => $composableBuilder(
+    column: $table.processedTimestamp,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$MessageLogTableOrderingComposer
+    extends Composer<_$AppDatabase, $MessageLogTable> {
+  $$MessageLogTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get messageId => $composableBuilder(
+    column: $table.messageId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get cuId => $composableBuilder(
+    column: $table.cuId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get messageType => $composableBuilder(
+    column: $table.messageType,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get payload => $composableBuilder(
+    column: $table.payload,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get status => $composableBuilder(
+    column: $table.status,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get receivedTimestamp => $composableBuilder(
+    column: $table.receivedTimestamp,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get processedTimestamp => $composableBuilder(
+    column: $table.processedTimestamp,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$MessageLogTableAnnotationComposer
+    extends Composer<_$AppDatabase, $MessageLogTable> {
+  $$MessageLogTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get messageId =>
+      $composableBuilder(column: $table.messageId, builder: (column) => column);
+
+  GeneratedColumn<String> get cuId =>
+      $composableBuilder(column: $table.cuId, builder: (column) => column);
+
+  GeneratedColumn<String> get messageType => $composableBuilder(
+    column: $table.messageType,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get payload =>
+      $composableBuilder(column: $table.payload, builder: (column) => column);
+
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
+  GeneratedColumn<int> get receivedTimestamp => $composableBuilder(
+    column: $table.receivedTimestamp,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get processedTimestamp => $composableBuilder(
+    column: $table.processedTimestamp,
+    builder: (column) => column,
+  );
+}
+
+class $$MessageLogTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $MessageLogTable,
+          MessageLogData,
+          $$MessageLogTableFilterComposer,
+          $$MessageLogTableOrderingComposer,
+          $$MessageLogTableAnnotationComposer,
+          $$MessageLogTableCreateCompanionBuilder,
+          $$MessageLogTableUpdateCompanionBuilder,
+          (
+            MessageLogData,
+            BaseReferences<_$AppDatabase, $MessageLogTable, MessageLogData>,
+          ),
+          MessageLogData,
+          PrefetchHooks Function()
+        > {
+  $$MessageLogTableTableManager(_$AppDatabase db, $MessageLogTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$MessageLogTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$MessageLogTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$MessageLogTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String> messageId = const Value.absent(),
+                Value<String> cuId = const Value.absent(),
+                Value<String> messageType = const Value.absent(),
+                Value<String> payload = const Value.absent(),
+                Value<String> status = const Value.absent(),
+                Value<int> receivedTimestamp = const Value.absent(),
+                Value<int> processedTimestamp = const Value.absent(),
+              }) => MessageLogCompanion(
+                id: id,
+                messageId: messageId,
+                cuId: cuId,
+                messageType: messageType,
+                payload: payload,
+                status: status,
+                receivedTimestamp: receivedTimestamp,
+                processedTimestamp: processedTimestamp,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required String messageId,
+                required String cuId,
+                required String messageType,
+                required String payload,
+                Value<String> status = const Value.absent(),
+                Value<int> receivedTimestamp = const Value.absent(),
+                Value<int> processedTimestamp = const Value.absent(),
+              }) => MessageLogCompanion.insert(
+                id: id,
+                messageId: messageId,
+                cuId: cuId,
+                messageType: messageType,
+                payload: payload,
+                status: status,
+                receivedTimestamp: receivedTimestamp,
+                processedTimestamp: processedTimestamp,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$MessageLogTable, MessageLogData>(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $MessageLogTable,
+                    MessageLogData
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$MessageLogTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $MessageLogTable,
+      MessageLogData,
+      $$MessageLogTableFilterComposer,
+      $$MessageLogTableOrderingComposer,
+      $$MessageLogTableAnnotationComposer,
+      $$MessageLogTableCreateCompanionBuilder,
+      $$MessageLogTableUpdateCompanionBuilder,
+      (
+        MessageLogData,
+        BaseReferences<_$AppDatabase, $MessageLogTable, MessageLogData>,
+      ),
+      MessageLogData,
       PrefetchHooks Function()
     >;
 typedef $$AppStateTableCreateCompanionBuilder =
     AppStateCompanion Function({
       Value<int> id,
-      Value<int> pendingRound,
-      Value<int> displayedRound,
+      required String key,
+      required String value,
     });
 typedef $$AppStateTableUpdateCompanionBuilder =
     AppStateCompanion Function({
       Value<int> id,
-      Value<int> pendingRound,
-      Value<int> displayedRound,
+      Value<String> key,
+      Value<String> value,
     });
 
 class $$AppStateTableFilterComposer
@@ -2703,13 +2907,13 @@ class $$AppStateTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
-  ColumnFilters<int> get pendingRound => $composableBuilder(
-    column: $table.pendingRound,
+  ColumnFilters<String> get key => $composableBuilder(
+    column: $table.key,
     builder: (column) => ColumnFilters(column),
   );
 
-  ColumnFilters<int> get displayedRound => $composableBuilder(
-    column: $table.displayedRound,
+  ColumnFilters<String> get value => $composableBuilder(
+    column: $table.value,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -2728,13 +2932,13 @@ class $$AppStateTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
-  ColumnOrderings<int> get pendingRound => $composableBuilder(
-    column: $table.pendingRound,
+  ColumnOrderings<String> get key => $composableBuilder(
+    column: $table.key,
     builder: (column) => ColumnOrderings(column),
   );
 
-  ColumnOrderings<int> get displayedRound => $composableBuilder(
-    column: $table.displayedRound,
+  ColumnOrderings<String> get value => $composableBuilder(
+    column: $table.value,
     builder: (column) => ColumnOrderings(column),
   );
 }
@@ -2751,15 +2955,11 @@ class $$AppStateTableAnnotationComposer
   GeneratedColumn<int> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
 
-  GeneratedColumn<int> get pendingRound => $composableBuilder(
-    column: $table.pendingRound,
-    builder: (column) => column,
-  );
+  GeneratedColumn<String> get key =>
+      $composableBuilder(column: $table.key, builder: (column) => column);
 
-  GeneratedColumn<int> get displayedRound => $composableBuilder(
-    column: $table.displayedRound,
-    builder: (column) => column,
-  );
+  GeneratedColumn<String> get value =>
+      $composableBuilder(column: $table.value, builder: (column) => column);
 }
 
 class $$AppStateTableTableManager
@@ -2794,23 +2994,15 @@ class $$AppStateTableTableManager
           updateCompanionCallback:
               ({
                 Value<int> id = const Value.absent(),
-                Value<int> pendingRound = const Value.absent(),
-                Value<int> displayedRound = const Value.absent(),
-              }) => AppStateCompanion(
-                id: id,
-                pendingRound: pendingRound,
-                displayedRound: displayedRound,
-              ),
+                Value<String> key = const Value.absent(),
+                Value<String> value = const Value.absent(),
+              }) => AppStateCompanion(id: id, key: key, value: value),
           createCompanionCallback:
               ({
                 Value<int> id = const Value.absent(),
-                Value<int> pendingRound = const Value.absent(),
-                Value<int> displayedRound = const Value.absent(),
-              }) => AppStateCompanion.insert(
-                id: id,
-                pendingRound: pendingRound,
-                displayedRound: displayedRound,
-              ),
+                required String key,
+                required String value,
+              }) => AppStateCompanion.insert(id: id, key: key, value: value),
           withReferenceMapper: (p0) => p0
               .map(
                 (e) => (
@@ -2845,225 +3037,18 @@ typedef $$AppStateTableProcessedTableManager =
       AppStateData,
       PrefetchHooks Function()
     >;
-typedef $$AuditLogTableCreateCompanionBuilder =
-    AuditLogCompanion Function({
-      Value<int> id,
-      required String auditedTable,
-      required String operation,
-      required String recordData,
-      Value<int> timestamp,
-    });
-typedef $$AuditLogTableUpdateCompanionBuilder =
-    AuditLogCompanion Function({
-      Value<int> id,
-      Value<String> auditedTable,
-      Value<String> operation,
-      Value<String> recordData,
-      Value<int> timestamp,
-    });
-
-class $$AuditLogTableFilterComposer
-    extends Composer<_$AppDatabase, $AuditLogTable> {
-  $$AuditLogTableFilterComposer({
-    required super.$db,
-    required super.$table,
-    super.joinBuilder,
-    super.$addJoinBuilderToRootComposer,
-    super.$removeJoinBuilderFromRootComposer,
-  });
-  ColumnFilters<int> get id => $composableBuilder(
-    column: $table.id,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get auditedTable => $composableBuilder(
-    column: $table.auditedTable,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get operation => $composableBuilder(
-    column: $table.operation,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<String> get recordData => $composableBuilder(
-    column: $table.recordData,
-    builder: (column) => ColumnFilters(column),
-  );
-
-  ColumnFilters<int> get timestamp => $composableBuilder(
-    column: $table.timestamp,
-    builder: (column) => ColumnFilters(column),
-  );
-}
-
-class $$AuditLogTableOrderingComposer
-    extends Composer<_$AppDatabase, $AuditLogTable> {
-  $$AuditLogTableOrderingComposer({
-    required super.$db,
-    required super.$table,
-    super.joinBuilder,
-    super.$addJoinBuilderToRootComposer,
-    super.$removeJoinBuilderFromRootComposer,
-  });
-  ColumnOrderings<int> get id => $composableBuilder(
-    column: $table.id,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get auditedTable => $composableBuilder(
-    column: $table.auditedTable,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get operation => $composableBuilder(
-    column: $table.operation,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<String> get recordData => $composableBuilder(
-    column: $table.recordData,
-    builder: (column) => ColumnOrderings(column),
-  );
-
-  ColumnOrderings<int> get timestamp => $composableBuilder(
-    column: $table.timestamp,
-    builder: (column) => ColumnOrderings(column),
-  );
-}
-
-class $$AuditLogTableAnnotationComposer
-    extends Composer<_$AppDatabase, $AuditLogTable> {
-  $$AuditLogTableAnnotationComposer({
-    required super.$db,
-    required super.$table,
-    super.joinBuilder,
-    super.$addJoinBuilderToRootComposer,
-    super.$removeJoinBuilderFromRootComposer,
-  });
-  GeneratedColumn<int> get id =>
-      $composableBuilder(column: $table.id, builder: (column) => column);
-
-  GeneratedColumn<String> get auditedTable => $composableBuilder(
-    column: $table.auditedTable,
-    builder: (column) => column,
-  );
-
-  GeneratedColumn<String> get operation =>
-      $composableBuilder(column: $table.operation, builder: (column) => column);
-
-  GeneratedColumn<String> get recordData => $composableBuilder(
-    column: $table.recordData,
-    builder: (column) => column,
-  );
-
-  GeneratedColumn<int> get timestamp =>
-      $composableBuilder(column: $table.timestamp, builder: (column) => column);
-}
-
-class $$AuditLogTableTableManager
-    extends
-        RootTableManager<
-          _$AppDatabase,
-          $AuditLogTable,
-          AuditLogData,
-          $$AuditLogTableFilterComposer,
-          $$AuditLogTableOrderingComposer,
-          $$AuditLogTableAnnotationComposer,
-          $$AuditLogTableCreateCompanionBuilder,
-          $$AuditLogTableUpdateCompanionBuilder,
-          (
-            AuditLogData,
-            BaseReferences<_$AppDatabase, $AuditLogTable, AuditLogData>,
-          ),
-          AuditLogData,
-          PrefetchHooks Function()
-        > {
-  $$AuditLogTableTableManager(_$AppDatabase db, $AuditLogTable table)
-    : super(
-        TableManagerState(
-          db: db,
-          table: table,
-          createFilteringComposer: () =>
-              $$AuditLogTableFilterComposer($db: db, $table: table),
-          createOrderingComposer: () =>
-              $$AuditLogTableOrderingComposer($db: db, $table: table),
-          createComputedFieldComposer: () =>
-              $$AuditLogTableAnnotationComposer($db: db, $table: table),
-          updateCompanionCallback:
-              ({
-                Value<int> id = const Value.absent(),
-                Value<String> auditedTable = const Value.absent(),
-                Value<String> operation = const Value.absent(),
-                Value<String> recordData = const Value.absent(),
-                Value<int> timestamp = const Value.absent(),
-              }) => AuditLogCompanion(
-                id: id,
-                auditedTable: auditedTable,
-                operation: operation,
-                recordData: recordData,
-                timestamp: timestamp,
-              ),
-          createCompanionCallback:
-              ({
-                Value<int> id = const Value.absent(),
-                required String auditedTable,
-                required String operation,
-                required String recordData,
-                Value<int> timestamp = const Value.absent(),
-              }) => AuditLogCompanion.insert(
-                id: id,
-                auditedTable: auditedTable,
-                operation: operation,
-                recordData: recordData,
-                timestamp: timestamp,
-              ),
-          withReferenceMapper: (p0) => p0
-              .map(
-                (e) => (
-                  e.readTable<$AuditLogTable, AuditLogData>(table),
-                  BaseReferences<_$AppDatabase, $AuditLogTable, AuditLogData>(
-                    db,
-                    table,
-                    e,
-                  ),
-                ),
-              )
-              .toList(),
-          prefetchHooksCallback: null,
-        ),
-      );
-}
-
-typedef $$AuditLogTableProcessedTableManager =
-    ProcessedTableManager<
-      _$AppDatabase,
-      $AuditLogTable,
-      AuditLogData,
-      $$AuditLogTableFilterComposer,
-      $$AuditLogTableOrderingComposer,
-      $$AuditLogTableAnnotationComposer,
-      $$AuditLogTableCreateCompanionBuilder,
-      $$AuditLogTableUpdateCompanionBuilder,
-      (
-        AuditLogData,
-        BaseReferences<_$AppDatabase, $AuditLogTable, AuditLogData>,
-      ),
-      AuditLogData,
-      PrefetchHooks Function()
-    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
   $AppDatabaseManager(this._db);
   $$ControlUnitsTableTableManager get controlUnits =>
       $$ControlUnitsTableTableManager(_db, _db.controlUnits);
-  $$CuCandidateResultsTableTableManager get cuCandidateResults =>
-      $$CuCandidateResultsTableTableManager(_db, _db.cuCandidateResults);
-  $$CandidateCumulativeTableTableManager get candidateCumulative =>
-      $$CandidateCumulativeTableTableManager(_db, _db.candidateCumulative);
+  $$CuCandidateCountsTableTableManager get cuCandidateCounts =>
+      $$CuCandidateCountsTableTableManager(_db, _db.cuCandidateCounts);
+  $$CandidateTotalsTableTableManager get candidateTotals =>
+      $$CandidateTotalsTableTableManager(_db, _db.candidateTotals);
+  $$MessageLogTableTableManager get messageLog =>
+      $$MessageLogTableTableManager(_db, _db.messageLog);
   $$AppStateTableTableManager get appState =>
       $$AppStateTableTableManager(_db, _db.appState);
-  $$AuditLogTableTableManager get auditLog =>
-      $$AuditLogTableTableManager(_db, _db.auditLog);
 }
