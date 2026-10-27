@@ -31,6 +31,18 @@ class $ControlUnitsTable extends ControlUnits
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _cuSlNumMeta = const VerificationMeta(
+    'cuSlNum',
+  );
+  @override
+  late final GeneratedColumn<String> cuSlNum = GeneratedColumn<String>(
+    'cu_sl_num',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   static const VerificationMeta _cuIpMeta = const VerificationMeta('cuIp');
   @override
   late final GeneratedColumn<String> cuIp = GeneratedColumn<String>(
@@ -103,6 +115,7 @@ class $ControlUnitsTable extends ControlUnits
   List<GeneratedColumn> get $columns => [
     id,
     cuId,
+    cuSlNum,
     cuIp,
     cuPort,
     totalCandidates,
@@ -132,6 +145,12 @@ class $ControlUnitsTable extends ControlUnits
       );
     } else if (isInserting) {
       context.missing(_cuIdMeta);
+    }
+    if (data.containsKey('cu_sl_num')) {
+      context.handle(
+        _cuSlNumMeta,
+        cuSlNum.isAcceptableOrUnknown(data['cu_sl_num']!, _cuSlNumMeta),
+      );
     }
     if (data.containsKey('cu_ip')) {
       context.handle(
@@ -199,6 +218,10 @@ class $ControlUnitsTable extends ControlUnits
         DriftSqlType.string,
         data['${effectivePrefix}cu_id'],
       )!,
+      cuSlNum: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}cu_sl_num'],
+      )!,
       cuIp: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}cu_ip'],
@@ -235,8 +258,12 @@ class $ControlUnitsTable extends ControlUnits
 class ControlUnit extends DataClass implements Insertable<ControlUnit> {
   final int id;
 
-  /// Unique CU identifier sent by the Raspberry Pi (e.g., 'CU1').
+  /// CU label used for UI grouping (e.g. 'CU1'). Keyed to AppConfig.cuIds.
   final String cuId;
+
+  /// Physical CU serial number from the SLNUM field in each POLLRESULT block.
+  /// Used as the true unique device identifier for audit and deduplication.
+  final String cuSlNum;
   final String cuIp;
   final int cuPort;
   final int totalCandidates;
@@ -248,6 +275,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
   const ControlUnit({
     required this.id,
     required this.cuId,
+    required this.cuSlNum,
     required this.cuIp,
     required this.cuPort,
     required this.totalCandidates,
@@ -260,6 +288,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
     final map = <String, Expression>{};
     map['id'] = Variable<int>(id);
     map['cu_id'] = Variable<String>(cuId);
+    map['cu_sl_num'] = Variable<String>(cuSlNum);
     map['cu_ip'] = Variable<String>(cuIp);
     map['cu_port'] = Variable<int>(cuPort);
     map['total_candidates'] = Variable<int>(totalCandidates);
@@ -273,6 +302,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
     return ControlUnitsCompanion(
       id: Value(id),
       cuId: Value(cuId),
+      cuSlNum: Value(cuSlNum),
       cuIp: Value(cuIp),
       cuPort: Value(cuPort),
       totalCandidates: Value(totalCandidates),
@@ -290,6 +320,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
     return ControlUnit(
       id: serializer.fromJson<int>(json['id']),
       cuId: serializer.fromJson<String>(json['cuId']),
+      cuSlNum: serializer.fromJson<String>(json['cuSlNum']),
       cuIp: serializer.fromJson<String>(json['cuIp']),
       cuPort: serializer.fromJson<int>(json['cuPort']),
       totalCandidates: serializer.fromJson<int>(json['totalCandidates']),
@@ -304,6 +335,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
     return <String, dynamic>{
       'id': serializer.toJson<int>(id),
       'cuId': serializer.toJson<String>(cuId),
+      'cuSlNum': serializer.toJson<String>(cuSlNum),
       'cuIp': serializer.toJson<String>(cuIp),
       'cuPort': serializer.toJson<int>(cuPort),
       'totalCandidates': serializer.toJson<int>(totalCandidates),
@@ -316,6 +348,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
   ControlUnit copyWith({
     int? id,
     String? cuId,
+    String? cuSlNum,
     String? cuIp,
     int? cuPort,
     int? totalCandidates,
@@ -325,6 +358,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
   }) => ControlUnit(
     id: id ?? this.id,
     cuId: cuId ?? this.cuId,
+    cuSlNum: cuSlNum ?? this.cuSlNum,
     cuIp: cuIp ?? this.cuIp,
     cuPort: cuPort ?? this.cuPort,
     totalCandidates: totalCandidates ?? this.totalCandidates,
@@ -336,6 +370,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
     return ControlUnit(
       id: data.id.present ? data.id.value : this.id,
       cuId: data.cuId.present ? data.cuId.value : this.cuId,
+      cuSlNum: data.cuSlNum.present ? data.cuSlNum.value : this.cuSlNum,
       cuIp: data.cuIp.present ? data.cuIp.value : this.cuIp,
       cuPort: data.cuPort.present ? data.cuPort.value : this.cuPort,
       totalCandidates: data.totalCandidates.present
@@ -358,6 +393,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
     return (StringBuffer('ControlUnit(')
           ..write('id: $id, ')
           ..write('cuId: $cuId, ')
+          ..write('cuSlNum: $cuSlNum, ')
           ..write('cuIp: $cuIp, ')
           ..write('cuPort: $cuPort, ')
           ..write('totalCandidates: $totalCandidates, ')
@@ -372,6 +408,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
   int get hashCode => Object.hash(
     id,
     cuId,
+    cuSlNum,
     cuIp,
     cuPort,
     totalCandidates,
@@ -385,6 +422,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
       (other is ControlUnit &&
           other.id == this.id &&
           other.cuId == this.cuId &&
+          other.cuSlNum == this.cuSlNum &&
           other.cuIp == this.cuIp &&
           other.cuPort == this.cuPort &&
           other.totalCandidates == this.totalCandidates &&
@@ -396,6 +434,7 @@ class ControlUnit extends DataClass implements Insertable<ControlUnit> {
 class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
   final Value<int> id;
   final Value<String> cuId;
+  final Value<String> cuSlNum;
   final Value<String> cuIp;
   final Value<int> cuPort;
   final Value<int> totalCandidates;
@@ -405,6 +444,7 @@ class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
   const ControlUnitsCompanion({
     this.id = const Value.absent(),
     this.cuId = const Value.absent(),
+    this.cuSlNum = const Value.absent(),
     this.cuIp = const Value.absent(),
     this.cuPort = const Value.absent(),
     this.totalCandidates = const Value.absent(),
@@ -415,6 +455,7 @@ class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
   ControlUnitsCompanion.insert({
     this.id = const Value.absent(),
     required String cuId,
+    this.cuSlNum = const Value.absent(),
     this.cuIp = const Value.absent(),
     this.cuPort = const Value.absent(),
     this.totalCandidates = const Value.absent(),
@@ -425,6 +466,7 @@ class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
   static Insertable<ControlUnit> custom({
     Expression<int>? id,
     Expression<String>? cuId,
+    Expression<String>? cuSlNum,
     Expression<String>? cuIp,
     Expression<int>? cuPort,
     Expression<int>? totalCandidates,
@@ -435,6 +477,7 @@ class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
     return RawValuesInsertable({
       if (id != null) 'id': id,
       if (cuId != null) 'cu_id': cuId,
+      if (cuSlNum != null) 'cu_sl_num': cuSlNum,
       if (cuIp != null) 'cu_ip': cuIp,
       if (cuPort != null) 'cu_port': cuPort,
       if (totalCandidates != null) 'total_candidates': totalCandidates,
@@ -447,6 +490,7 @@ class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
   ControlUnitsCompanion copyWith({
     Value<int>? id,
     Value<String>? cuId,
+    Value<String>? cuSlNum,
     Value<String>? cuIp,
     Value<int>? cuPort,
     Value<int>? totalCandidates,
@@ -457,6 +501,7 @@ class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
     return ControlUnitsCompanion(
       id: id ?? this.id,
       cuId: cuId ?? this.cuId,
+      cuSlNum: cuSlNum ?? this.cuSlNum,
       cuIp: cuIp ?? this.cuIp,
       cuPort: cuPort ?? this.cuPort,
       totalCandidates: totalCandidates ?? this.totalCandidates,
@@ -474,6 +519,9 @@ class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
     }
     if (cuId.present) {
       map['cu_id'] = Variable<String>(cuId.value);
+    }
+    if (cuSlNum.present) {
+      map['cu_sl_num'] = Variable<String>(cuSlNum.value);
     }
     if (cuIp.present) {
       map['cu_ip'] = Variable<String>(cuIp.value);
@@ -501,6 +549,7 @@ class ControlUnitsCompanion extends UpdateCompanion<ControlUnit> {
     return (StringBuffer('ControlUnitsCompanion(')
           ..write('id: $id, ')
           ..write('cuId: $cuId, ')
+          ..write('cuSlNum: $cuSlNum, ')
           ..write('cuIp: $cuIp, ')
           ..write('cuPort: $cuPort, ')
           ..write('totalCandidates: $totalCandidates, ')
@@ -1391,12 +1440,12 @@ class $MessageLogTable extends MessageLog
 class MessageLogData extends DataClass implements Insertable<MessageLogData> {
   final int id;
 
-  /// Unique message ID from the sender (UUID or serial+sequence).
+  /// Unique dedup key: SLNUM|totalPolled|sorted-candidate-votes.
   final String messageId;
   final String cuId;
   final String messageType;
 
-  /// Full JSON payload of the message.
+  /// JSON payload of the message for audit purposes.
   final String payload;
   final String status;
   final int receivedTimestamp;
@@ -1947,6 +1996,7 @@ typedef $$ControlUnitsTableCreateCompanionBuilder =
     ControlUnitsCompanion Function({
       Value<int> id,
       required String cuId,
+      Value<String> cuSlNum,
       Value<String> cuIp,
       Value<int> cuPort,
       Value<int> totalCandidates,
@@ -1958,6 +2008,7 @@ typedef $$ControlUnitsTableUpdateCompanionBuilder =
     ControlUnitsCompanion Function({
       Value<int> id,
       Value<String> cuId,
+      Value<String> cuSlNum,
       Value<String> cuIp,
       Value<int> cuPort,
       Value<int> totalCandidates,
@@ -1982,6 +2033,11 @@ class $$ControlUnitsTableFilterComposer
 
   ColumnFilters<String> get cuId => $composableBuilder(
     column: $table.cuId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get cuSlNum => $composableBuilder(
+    column: $table.cuSlNum,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -2035,6 +2091,11 @@ class $$ControlUnitsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get cuSlNum => $composableBuilder(
+    column: $table.cuSlNum,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get cuIp => $composableBuilder(
     column: $table.cuIp,
     builder: (column) => ColumnOrderings(column),
@@ -2080,6 +2141,9 @@ class $$ControlUnitsTableAnnotationComposer
 
   GeneratedColumn<String> get cuId =>
       $composableBuilder(column: $table.cuId, builder: (column) => column);
+
+  GeneratedColumn<String> get cuSlNum =>
+      $composableBuilder(column: $table.cuSlNum, builder: (column) => column);
 
   GeneratedColumn<String> get cuIp =>
       $composableBuilder(column: $table.cuIp, builder: (column) => column);
@@ -2141,6 +2205,7 @@ class $$ControlUnitsTableTableManager
               ({
                 Value<int> id = const Value.absent(),
                 Value<String> cuId = const Value.absent(),
+                Value<String> cuSlNum = const Value.absent(),
                 Value<String> cuIp = const Value.absent(),
                 Value<int> cuPort = const Value.absent(),
                 Value<int> totalCandidates = const Value.absent(),
@@ -2150,6 +2215,7 @@ class $$ControlUnitsTableTableManager
               }) => ControlUnitsCompanion(
                 id: id,
                 cuId: cuId,
+                cuSlNum: cuSlNum,
                 cuIp: cuIp,
                 cuPort: cuPort,
                 totalCandidates: totalCandidates,
@@ -2161,6 +2227,7 @@ class $$ControlUnitsTableTableManager
               ({
                 Value<int> id = const Value.absent(),
                 required String cuId,
+                Value<String> cuSlNum = const Value.absent(),
                 Value<String> cuIp = const Value.absent(),
                 Value<int> cuPort = const Value.absent(),
                 Value<int> totalCandidates = const Value.absent(),
@@ -2170,6 +2237,7 @@ class $$ControlUnitsTableTableManager
               }) => ControlUnitsCompanion.insert(
                 id: id,
                 cuId: cuId,
+                cuSlNum: cuSlNum,
                 cuIp: cuIp,
                 cuPort: cuPort,
                 totalCandidates: totalCandidates,

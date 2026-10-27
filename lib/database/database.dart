@@ -12,8 +12,13 @@ part 'database.g.dart';
 class ControlUnits extends Table {
   IntColumn get id => integer().autoIncrement()();
 
-  /// Unique CU identifier sent by the Raspberry Pi (e.g., 'CU1').
+  /// CU label used for UI grouping (e.g. 'CU1'). Keyed to AppConfig.cuIds.
   TextColumn get cuId => text()();
+
+  /// Physical CU serial number from the SLNUM field in each POLLRESULT block.
+  /// Used as the true unique device identifier for audit and deduplication.
+  TextColumn get cuSlNum => text().withDefault(const Constant(''))();
+
   TextColumn get cuIp => text().withDefault(const Constant(''))();
   IntColumn get cuPort => integer().withDefault(const Constant(0))();
   IntColumn get totalCandidates => integer().withDefault(const Constant(0))();
@@ -56,17 +61,17 @@ class CandidateTotals extends Table {
 }
 
 // ── 4. message_log ───────────────────────────────────────────────────────────
-// Every incoming message from Raspberry Pis is stored here for deduplication,
-// auditability, and replay protection.
+// Every incoming message (POLLRESULT block) from CUs is stored here for
+// deduplication, auditability, and replay protection.
 class MessageLog extends Table {
   IntColumn get id => integer().autoIncrement()();
 
-  /// Unique message ID from the sender (UUID or serial+sequence).
+  /// Unique dedup key: SLNUM|totalPolled|sorted-candidate-votes.
   TextColumn get messageId => text()();
   TextColumn get cuId => text()();
   TextColumn get messageType => text()();
 
-  /// Full JSON payload of the message.
+  /// JSON payload of the message for audit purposes.
   TextColumn get payload => text()();
   TextColumn get status => text().withDefault(const Constant('pending'))();
   IntColumn get receivedTimestamp => integer().withDefault(const Constant(0))();
@@ -106,7 +111,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -138,51 +143,45 @@ class AppDatabase extends _$AppDatabase {
 
   static int _nowMs() => DateTime.now().millisecondsSinceEpoch;
 
-  // ── Deduplication check ────────────────────────────────────────────────────
+  // ── Core transaction: process a full POLLRESULT block ─────────────────────
 
-  /// Returns true if this message has already been processed (dedup).
-  Future<bool> isMessageProcessed(String messageId) async {
-    final row =
-        await (select(messageLog)..where(
-              (t) =>
-                  t.messageId.equals(messageId) & t.status.equals('processed'),
-            ))
-            .getSingleOrNull();
-    return row != null;
-  }
-
-  // ── Core upsert: thread-safe via SQLite transaction ────────────────────────
-
-  /// Process an incoming count update message.
-  /// Exactly-once semantics: checks messageId dedup before applying.
-  /// Returns true if the message was newly processed, false if duplicate.
-  Future<bool> processCandidateCountMessage({
-    required String messageId,
-    required String cuId,
-    required String candidateName,
-    required int voteCount,
+  /// Process a complete incoming POLLRESULT block atomically.
+  ///
+  /// - [cuLabel]        : UI label (e.g. 'CU1') matching AppConfig.cuIds.
+  /// - [slNum]          : Physical device serial number from SLNUM field.
+  /// - [dedupKey]       : Deterministic key for exact-once semantics.
+  /// - [candidateVotes] : { 'CAND-1': 0, 'CAND-2': 5, ... }
+  /// - [totalPolled]    : Total votes from TOTALPOLLED field.
+  ///
+  /// Returns true if newly processed, false if duplicate.
+  Future<bool> processFullPollResult({
+    required String cuLabel,
+    required String slNum,
+    required String dedupKey,
+    required Map<String, int> candidateVotes,
+    required int totalPolled,
     DateTime? receivedAt,
   }) async {
     final now = receivedAt ?? DateTime.now();
     final nowMs = now.millisecondsSinceEpoch;
-
     bool wasNew = false;
 
     await transaction(() async {
-      // 1. Insert into message_log — ON CONFLICT DO NOTHING to detect dups.
+      // 1. Insert dedup record — ON CONFLICT DO NOTHING detects duplicates.
       final insertedRows = await customInsert(
         'INSERT OR IGNORE INTO message_log '
         '(message_id, cu_id, message_type, payload, status, received_timestamp) '
         'VALUES (?, ?, ?, ?, ?, ?)',
         variables: [
-          Variable.withString(messageId),
-          Variable.withString(cuId),
-          Variable.withString('COUNT_UPDATE'),
+          Variable.withString(dedupKey),
+          Variable.withString(cuLabel),
+          Variable.withString('POLL_RESULT'),
           Variable.withString(
             jsonEncode({
-              'cu_id': cuId,
-              'candidate': candidateName,
-              'vote_count': voteCount,
+              'slnum': slNum,
+              'total_polled': totalPolled,
+              'cu_label': cuLabel,
+              'votes': candidateVotes,
             }),
           ),
           Variable.withString('pending'),
@@ -190,74 +189,98 @@ class AppDatabase extends _$AppDatabase {
         ],
       );
 
-      // If 0 rows inserted, this is a duplicate — skip.
+      // 0 rows inserted → duplicate block, skip.
       if (insertedRows == 0) return;
 
-      // 2. Ensure CU row exists / update last seen.
+      // 2. Upsert control_units row with SLNUM and connection info.
       await customInsert(
-        'INSERT INTO control_units (cu_id, last_seen_timestamp, is_connected) '
-        'VALUES (?, ?, 1) '
+        'INSERT INTO control_units '
+        '(cu_id, cu_sl_num, last_seen_timestamp, is_connected, total_votes) '
+        'VALUES (?, ?, ?, 1, ?) '
         'ON CONFLICT(cu_id) DO UPDATE SET '
+        'cu_sl_num = excluded.cu_sl_num, '
         'last_seen_timestamp = excluded.last_seen_timestamp, '
-        'is_connected = 1',
-        variables: [Variable.withString(cuId), Variable.withInt(nowMs)],
-      );
-
-      // 3. Read old count for this CU+candidate to compute delta.
-      final existing =
-          await (select(cuCandidateCounts)..where(
-                (t) =>
-                    t.cuId.equals(cuId) & t.candidateName.equals(candidateName),
-              ))
-              .getSingleOrNull();
-
-      final oldCount = existing?.voteCount ?? 0;
-      final delta = voteCount - oldCount;
-
-      // 4. Upsert cu_candidate_counts (one row per CU+candidate).
-      await customInsert(
-        'INSERT INTO cu_candidate_counts '
-        '(cu_id, candidate_name, vote_count, updated_timestamp) '
-        'VALUES (?, ?, ?, ?) '
-        'ON CONFLICT(cu_id, candidate_name) DO UPDATE SET '
-        'vote_count = excluded.vote_count, '
-        'updated_timestamp = excluded.updated_timestamp',
+        'is_connected = 1, '
+        'total_votes = excluded.total_votes',
         variables: [
-          Variable.withString(cuId),
-          Variable.withString(candidateName),
-          Variable.withInt(voteCount),
+          Variable.withString(cuLabel),
+          Variable.withString(slNum),
           Variable.withInt(nowMs),
+          Variable.withInt(totalPolled),
         ],
       );
 
-      // 5. Update candidate_totals by delta (atomic increment).
-      if (delta != 0) {
+      // 3. Process each candidate's vote count.
+      for (final entry in candidateVotes.entries) {
+        final candName = entry.key;
+        final voteCount = entry.value;
+
+        // Read existing count to compute delta for the cumulative total.
+        final existing =
+            await (select(cuCandidateCounts)
+                  ..where(
+                    (t) =>
+                        t.cuId.equals(cuLabel) &
+                        t.candidateName.equals(candName),
+                  ))
+                .getSingleOrNull();
+
+        final oldCount = existing?.voteCount ?? 0;
+        final delta = voteCount - oldCount;
+
+        // Upsert cu_candidate_counts (one row per CU+candidate).
         await customInsert(
-          'INSERT INTO candidate_totals (candidate_name, total_votes, updated_timestamp) '
-          'VALUES (?, ?, ?) '
-          'ON CONFLICT(candidate_name) DO UPDATE SET '
-          'total_votes = MAX(0, total_votes + ?), '
+          'INSERT INTO cu_candidate_counts '
+          '(cu_id, candidate_name, vote_count, updated_timestamp) '
+          'VALUES (?, ?, ?, ?) '
+          'ON CONFLICT(cu_id, candidate_name) DO UPDATE SET '
+          'vote_count = excluded.vote_count, '
           'updated_timestamp = excluded.updated_timestamp',
           variables: [
-            Variable.withString(candidateName),
-            Variable.withInt(voteCount.clamp(0, 999999999)),
+            Variable.withString(cuLabel),
+            Variable.withString(candName),
+            Variable.withInt(voteCount),
             Variable.withInt(nowMs),
-            Variable.withInt(delta),
           ],
         );
+
+        // Update candidate_totals by delta (atomic increment / decrement).
+        if (delta != 0) {
+          await customInsert(
+            'INSERT INTO candidate_totals '
+            '(candidate_name, total_votes, updated_timestamp) '
+            'VALUES (?, ?, ?) '
+            'ON CONFLICT(candidate_name) DO UPDATE SET '
+            'total_votes = MAX(0, total_votes + ?), '
+            'updated_timestamp = excluded.updated_timestamp',
+            variables: [
+              Variable.withString(candName),
+              Variable.withInt(voteCount.clamp(0, 999999999)),
+              Variable.withInt(nowMs),
+              Variable.withInt(delta),
+            ],
+          );
+        }
       }
 
-      // 6. Recalculate CU totals.
-      await _recalcCuTotals(cuId);
+      // 4. Update control_units total_candidates count.
+      await customUpdate(
+        'UPDATE control_units SET total_candidates = ? WHERE cu_id = ?',
+        variables: [
+          Variable.withInt(candidateVotes.length),
+          Variable.withString(cuLabel),
+        ],
+        updates: {controlUnits},
+      );
 
-      // 7. Mark message as processed.
+      // 5. Mark message as processed.
       await customUpdate(
         'UPDATE message_log SET status = ?, processed_timestamp = ? '
         'WHERE message_id = ?',
         variables: [
           Variable.withString('processed'),
           Variable.withInt(nowMs),
-          Variable.withString(messageId),
+          Variable.withString(dedupKey),
         ],
         updates: {messageLog},
       );
@@ -268,42 +291,31 @@ class AppDatabase extends _$AppDatabase {
     return wasNew;
   }
 
-  Future<void> _recalcCuTotals(String cuId) async {
-    final rows = await (select(
-      cuCandidateCounts,
-    )..where((t) => t.cuId.equals(cuId))).get();
-    final totalVotes = rows.fold<int>(0, (sum, r) => sum + r.voteCount);
-    await customUpdate(
-      'UPDATE control_units SET total_candidates = ?, total_votes = ? '
-      'WHERE cu_id = ?',
-      variables: [
-        Variable.withInt(rows.length),
-        Variable.withInt(totalVotes),
-        Variable.withString(cuId),
-      ],
-      updates: {controlUnits},
-    );
-  }
-
   // ── CU connection status ───────────────────────────────────────────────────
 
   Future<void> markCuConnected(
     String cuId, {
     String ip = '',
     int port = 0,
+    String slNum = '',
   }) async {
     await customInsert(
-      'INSERT INTO control_units (cu_id, cu_ip, cu_port, is_connected, last_seen_timestamp) '
-      'VALUES (?, ?, ?, 1, ?) '
+      'INSERT INTO control_units '
+      '(cu_id, cu_ip, cu_port, cu_sl_num, is_connected, last_seen_timestamp) '
+      'VALUES (?, ?, ?, ?, 1, ?) '
       'ON CONFLICT(cu_id) DO UPDATE SET '
       'cu_ip = excluded.cu_ip, '
       'cu_port = excluded.cu_port, '
+      // Only overwrite SLNUM if the new value is non-empty.
+      'cu_sl_num = CASE WHEN excluded.cu_sl_num != \'\' '
+      '  THEN excluded.cu_sl_num ELSE cu_sl_num END, '
       'is_connected = 1, '
       'last_seen_timestamp = excluded.last_seen_timestamp',
       variables: [
         Variable.withString(cuId),
         Variable.withString(ip),
         Variable.withInt(port),
+        Variable.withString(slNum),
         Variable.withInt(_nowMs()),
       ],
     );

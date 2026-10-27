@@ -1,6 +1,7 @@
-﻿import 'dart:async';
+import 'dart:async';
 import '../database/database.dart';
 import '../services/cu_server_service.dart';
+import '../services/cu_message_parser.dart';
 import '../services/display_server_service.dart';
 import '../app_config.dart';
 import 'package:flutter/foundation.dart';
@@ -14,10 +15,17 @@ import 'package:flutter/foundation.dart';
 //
 // Connection flow:
 //   1. start() is called when CountingScreen opens.
-//   2. CuClientService dials each CU IP (from config) and sends "TEXT" trigger.
-//   3. DisplayClientService dials each display IP and sends "START_DISPLAY".
+//   2. CuClientService dials each CU IP (from AppConfig) and sends 'TEXT' trigger.
+//   3. DisplayClientService dials each display IP and sends 'START_DISPLAY'.
 //   4. Both services reconnect automatically on failure — the remote ends
-//      (CUs and displays) simply listen/wait forever.
+//      simply listen/wait forever.
+//
+// Data isolation guarantee:
+//   - CU data processing and DB writes are completely independent of display
+//     connection state. If all displays are disconnected or not configured,
+//     vote data continues to be received and persisted without any loss.
+//   - Display clients receive a full snapshot when they (re-)connect, so
+//     they will always catch up with the latest state.
 // ─────────────────────────────────────────────────────────────────────────────
 
 class DataCoordinator {
@@ -26,9 +34,10 @@ class DataCoordinator {
   late final DisplayClientService _displayClient;
 
   // In-memory state — mirrors the database for fast UI reads.
-  final Map<String, Map<String, int>> cuCounts = {};   // cuId -> {candidate -> count}
-  final Map<String, int> candidateTotals = {};          // candidate -> total across all CUs
-  final Map<String, bool> cuConnected = {};             // cuId -> connected?
+  // Keys are AppConfig.cuIds labels (e.g. 'CU1') for UI grouping.
+  final Map<String, Map<String, int>> cuCounts = {};   // cuLabel → {candName → count}
+  final Map<String, int> candidateTotals = {};          // candName → total across all CUs
+  final Map<String, bool> cuConnected = {};             // cuLabel → connected?
   final List<String> candidateNames = [];               // ordered list of all known candidates
 
   // Broadcast stream — UI rebuilds on every event.
@@ -45,7 +54,7 @@ class DataCoordinator {
     );
     _displayClient = DisplayClientService();
 
-    // Initialize connectivity state for all CUs.
+    // Initialise connectivity state for all configured CU labels.
     for (final id in AppConfig.cuIds) {
       cuConnected[id] = false;
       cuCounts[id] = {};
@@ -58,17 +67,17 @@ class DataCoordinator {
     if (_started) return;
     _started = true;
 
-    // Load persisted state from DB.
+    // Load persisted state from DB so data survives app restarts.
     await _loadPersistedState();
 
-    // Connect outbound to all CUs and displays.
-    // Each service will:
-    //   - retry forever until it can connect
-    //   - send the trigger immediately on connection
+    // Connect outbound to all CUs (retries forever on failure).
     await _cuClient.start();
+
+    // Connect outbound to all displays (completely optional — data processing
+    // is unaffected if displays are absent or disconnected).
     await _displayClient.start();
 
-    // Push initial snapshot to any display that connects before data arrives.
+    // Push initial snapshot so any display that connects immediately sees data.
     _displayClient.pushFullSnapshot(
       cuCounts: cuCounts,
       totals: candidateTotals,
@@ -93,60 +102,76 @@ class DataCoordinator {
         ..clear()
         ..addAll(totals);
 
+      // Build candidate list from all known sources.
+      final allCandidates = <String>{};
+      allCandidates.addAll(totals.keys);
+      for (final m in allCounts.values) {
+        allCandidates.addAll(m.keys);
+      }
       candidateNames
         ..clear()
-        ..addAll(totals.keys.toSet()
-            .union(allCounts.values.expand((m) => m.keys).toSet()));
+        ..addAll(allCandidates);
 
+      // All CUs start as disconnected on load; live status comes from the client.
       for (final cu in cus) {
-        cuConnected[cu.cuId] = false; // start disconnected; live status comes from client
+        if (cuConnected.containsKey(cu.cuId)) {
+          cuConnected[cu.cuId] = false;
+        }
       }
     } catch (e) {
       debugPrint('[Coordinator] Failed to load persisted state: $e');
     }
   }
 
-  // -- CU data callback (called from CuClientService) --------------------------
+  // -- CU batch data callback (called from CuClientService) --------------------
 
-  void _onCuData(
-    String cuId,
-    String candidateName,
-    int count,
-    String messageId,
-  ) async {
-    // Update in-memory state.
-    if (!cuCounts.containsKey(cuId)) cuCounts[cuId] = {};
-    cuCounts[cuId]![candidateName] = count;
+  /// Called once per complete POLLRESULT block after it has been committed
+  /// to the database. Updates in-memory state and notifies UI + displays.
+  void _onCuData(String cuLabel, CuPollResult result) async {
+    // Ensure the CU entry exists in the in-memory map.
+    cuCounts.putIfAbsent(cuLabel, () => {});
 
-    // Recompute total for this candidate across all CUs.
-    final newTotal = cuCounts.values.fold<int>(
-      0,
-      (sum, m) => sum + (m[candidateName] ?? 0),
-    );
-    candidateTotals[candidateName] = newTotal;
+    // Update all candidate vote counts for this CU.
+    for (final entry in result.candidateVotes.entries) {
+      final candName = entry.key;
+      final count = entry.value;
 
-    // Add candidate to ordered list if new.
-    if (!candidateNames.contains(candidateName)) {
-      candidateNames.add(candidateName);
+      cuCounts[cuLabel]![candName] = count;
+
+      // Track candidate in ordered list if newly seen.
+      if (!candidateNames.contains(candName)) {
+        candidateNames.add(candName);
+      }
     }
 
-    // Push partial update to all connected displays.
-    _displayClient.pushPartialUpdate(
-      cuId: cuId,
-      candidateName: candidateName,
-      count: count,
-      updatedTotals: Map.from(candidateTotals),
-      updatedCuCounts: Map.from(cuCounts[cuId] ?? {}),
+    // Recompute cumulative totals for every candidate in this block.
+    for (final candName in result.candidateVotes.keys) {
+      final newTotal = cuCounts.values.fold<int>(
+        0,
+        (sum, m) => sum + (m[candName] ?? 0),
+      );
+      candidateTotals[candName] = newTotal;
+    }
+
+    // Push full data snapshot to all connected displays.
+    // Using a full snapshot (not partial) ensures displays that reconnect
+    // after this block will get consistent data.
+    _displayClient.pushFullSnapshot(
+      cuCounts: cuCounts,
+      totals: candidateTotals,
+      cuStatus: cuConnected,
     );
 
-    // Notify UI.
+    // Notify UI to rebuild.
     if (!_updateController.isClosed) {
       _updateController.add(
         DataUpdate(
           type: UpdateType.countUpdate,
-          cuId: cuId,
-          candidateName: candidateName,
-          count: count,
+          cuId: cuLabel,
+          // candidateName is null here because this is a batch (full block)
+          // update, not a single-candidate update. The UI rebuilds all rows.
+          candidateName: null,
+          count: result.totalPolled,
         ),
       );
     }
