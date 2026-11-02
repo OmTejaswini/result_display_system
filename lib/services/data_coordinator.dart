@@ -204,6 +204,12 @@ class DataCoordinator {
   int getTotalForCandidate(String candidateName) =>
       candidateTotals[candidateName] ?? 0;
 
+  /// Stream of display log entries — subscribe in the UI to show a live log panel.
+  Stream<DisplayLogEntry> get displayLogStream => _displayClient.logStream;
+
+  /// Full log history (for initial render of the log panel).
+  List<DisplayLogEntry> get displayLogHistory => _displayClient.logHistory;
+
   // -- Hard reset ---------------------------------------------------------------
 
   Future<void> hardReset() async {

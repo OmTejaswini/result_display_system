@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:io';
 import '../app_config.dart';
 import '../database/database.dart';
 import '../services/data_coordinator.dart';
+import '../services/display_server_service.dart';
 import 'package:intl/intl.dart';
 import 'package:csv/csv.dart';
 import 'package:path_provider/path_provider.dart';
@@ -39,7 +40,17 @@ class _CountingScreenState extends State<CountingScreen>
   static const Color _border = Color(0xFFDCDCE8);
   static const Color _success = Color(0xFF10B981);
   static const Color _error = Color(0xFFEF4444);
+  static const Color _warning = Color(0xFFF59E0B);
   static const Color _headerLight = Color(0xFFEEF2FF);
+  static const Color _logBg = Color(0xFF0F0F1E);
+
+  static const Map<DisplayLogLevel, Color> _logColors = {
+    DisplayLogLevel.info:    Color(0xFF94A3B8),
+    DisplayLogLevel.success: Color(0xFF10B981),
+    DisplayLogLevel.warning: Color(0xFFF59E0B),
+    DisplayLogLevel.error:   Color(0xFFEF4444),
+    DisplayLogLevel.data:    Color(0xFF6366F1),
+  };
 
   // CU accent colors for visual differentiation.
   static const List<Color> _cuColors = [
@@ -52,6 +63,11 @@ class _CountingScreenState extends State<CountingScreen>
   // ── State ─────────────────────────────────────────────────────────────────
   bool _serverStarted = false;
   String? _serverError;
+
+  // Log panel state.
+  bool _logPanelExpanded = false;
+  final ScrollController _logScrollController = ScrollController();
+  StreamSubscription<DisplayLogEntry>? _displayLogSub;
 
   // Animation controllers for count updates.
   final Map<String, AnimationController> _countAnimations = {};
@@ -80,6 +96,20 @@ class _CountingScreenState extends State<CountingScreen>
         });
       }
       _updateSub = _coordinator.updates.listen(_onDataUpdate);
+      // Subscribe to display log stream for the log panel.
+      _displayLogSub = _coordinator.displayLogStream.listen((_) {
+        if (mounted) setState(() {});
+        // Auto-scroll log to bottom.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_logScrollController.hasClients) {
+            _logScrollController.animateTo(
+              _logScrollController.position.maxScrollExtent,
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOut,
+            );
+          }
+        });
+      });
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -112,9 +142,11 @@ class _CountingScreenState extends State<CountingScreen>
   @override
   void dispose() {
     _updateSub?.cancel();
+    _displayLogSub?.cancel();
     for (final ctrl in _countAnimations.values) {
       ctrl.dispose();
     }
+    _logScrollController.dispose();
     _coordinator.dispose();
     super.dispose();
   }
@@ -379,8 +411,19 @@ class _CountingScreenState extends State<CountingScreen>
               const SizedBox(height: 12),
               if (_serverError != null)
                 _buildErrorBanner(_serverError!)
-              else
-                Expanded(child: _buildMainContent()),
+              else ...[  
+                Expanded(
+                  flex: _logPanelExpanded ? 3 : 5,
+                  child: _buildMainContent(),
+                ),
+                const SizedBox(height: 8),
+                // Collapsible display transmission log panel.
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 300),
+                  height: _logPanelExpanded ? 180 : 34,
+                  child: _buildDisplayLogPanel(),
+                ),
+              ],
             ],
           ),
         ),
@@ -453,6 +496,20 @@ class _CountingScreenState extends State<CountingScreen>
           Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
           const SizedBox(width: 12),
           _buildIconButton(Icons.download_rounded, _handleExportData),
+          const SizedBox(width: 8),
+          // Log toggle button.
+          Tooltip(
+            message: _logPanelExpanded ? 'Hide Display Logs' : 'Show Display Logs',
+            child: _buildIconButton(
+              _logPanelExpanded
+                  ? Icons.terminal_rounded
+                  : Icons.terminal_rounded,
+              () => setState(() => _logPanelExpanded = !_logPanelExpanded),
+              color: _logPanelExpanded
+                  ? const Color(0xFF10B981).withOpacity(0.4)
+                  : null,
+            ),
+          ),
           const SizedBox(width: 8),
           _buildIconButton(Icons.restart_alt_rounded, _handleHardReset,
               color: _error.withOpacity(0.8)),
