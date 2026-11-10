@@ -41,10 +41,8 @@ import 'cu_message_parser.dart';
 ///
 /// [cuLabel] : AppConfig label for the connection (e.g. 'CU1').
 /// [result]  : Parsed poll result containing SLNUM, votes, etc.
-typedef CuBatchDataCallback = void Function(
-  String cuLabel,
-  CuPollResult result,
-);
+typedef CuBatchDataCallback =
+    void Function(String cuLabel, CuPollResult result);
 
 typedef CuStatusCallback = void Function(String cuId, bool connected);
 
@@ -108,48 +106,54 @@ class CuClientService {
   void _connectToCu(String cuLabel, String ip) {
     if (!_running) return;
 
-    debugPrint('[CUClient] Connecting to $cuLabel @ $ip:${AppConfig.cuListenPort}...');
+    debugPrint(
+      '[CUClient] Connecting to $cuLabel @ $ip:${AppConfig.cuListenPort}...',
+    );
     Socket.connect(
-      ip,
-      AppConfig.cuListenPort,
-      timeout: const Duration(seconds: 5),
-    ).then((socket) {
-      if (!_running) {
-        socket.destroy();
-        return;
-      }
-      debugPrint('[CUClient] Connected to $cuLabel @ $ip:${AppConfig.cuListenPort}');
-      _sockets[cuLabel] = socket;
+          ip,
+          AppConfig.cuListenPort,
+          timeout: const Duration(seconds: 5),
+        )
+        .then((socket) {
+          if (!_running) {
+            socket.destroy();
+            return;
+          }
+          debugPrint(
+            '[CUClient] Connected to $cuLabel @ $ip:${AppConfig.cuListenPort}',
+          );
+          _sockets[cuLabel] = socket;
 
-      // Initialise per-CU buffers.
-      _lineBuffers[cuLabel] = '';
-      _blockBuffers[cuLabel] = StringBuffer();
+          // Initialise per-CU buffers.
+          _lineBuffers[cuLabel] = '';
+          _blockBuffers[cuLabel] = StringBuffer();
 
-      // Update DB and notify UI.
-      _database.markCuConnected(cuLabel, ip: ip);
-      onStatus(cuLabel, true);
-      _stateController.add(null);
+          // Update DB and notify UI.
+          _database.markCuConnected(cuLabel, ip: ip);
+          onStatus(cuLabel, true);
+          _stateController.add(null);
 
-      // Send 'TEXT' trigger so the CU starts sending poll results.
-      _sendTrigger(socket, cuLabel);
+          // Send 'TEXT' trigger so the CU starts sending poll results.
+          _sendTrigger(socket, cuLabel);
 
-      // Listen for incoming data from this CU.
-      socket.listen(
-        (bytes) => _onBytes(cuLabel, bytes),
-        onError: (e) {
-          debugPrint('[CUClient] Socket error with $cuLabel: $e');
-          _handleDisconnect(cuLabel, socket, ip);
-        },
-        onDone: () {
-          debugPrint('[CUClient] Connection to $cuLabel closed');
-          _handleDisconnect(cuLabel, socket, ip);
-        },
-        cancelOnError: false,
-      );
-    }).catchError((e) {
-      debugPrint('[CUClient] Failed to connect to $cuLabel @ $ip: $e');
-      _scheduleReconnect(cuLabel, ip);
-    });
+          // Listen for incoming data from this CU.
+          socket.listen(
+            (bytes) => _onBytes(cuLabel, bytes),
+            onError: (e) {
+              debugPrint('[CUClient] Socket error with $cuLabel: $e');
+              _handleDisconnect(cuLabel, socket, ip);
+            },
+            onDone: () {
+              debugPrint('[CUClient] Connection to $cuLabel closed');
+              _handleDisconnect(cuLabel, socket, ip);
+            },
+            cancelOnError: false,
+          );
+        })
+        .catchError((e) {
+          debugPrint('[CUClient] Failed to connect to $cuLabel @ $ip: $e');
+          _scheduleReconnect(cuLabel, ip);
+        });
   }
 
   // -- Raw byte → line processing -----------------------------------------------
@@ -157,13 +161,13 @@ class CuClientService {
   void _onBytes(String cuLabel, List<int> bytes) {
     // Append decoded bytes to the per-CU line buffer.
     _lineBuffers[cuLabel] =
-        (_lineBuffers[cuLabel] ?? '') +
-        String.fromCharCodes(bytes);
+        (_lineBuffers[cuLabel] ?? '') + String.fromCharCodes(bytes);
 
     // Split on newlines; keep the incomplete tail.
     final buf = _lineBuffers[cuLabel]!;
     final parts = buf.split('\n');
-    _lineBuffers[cuLabel] = parts.removeLast(); // last element is incomplete tail
+    _lineBuffers[cuLabel] = parts
+        .removeLast(); // last element is incomplete tail
 
     for (final raw in parts) {
       final line = raw.trim();
@@ -333,6 +337,8 @@ class CuClientService {
     _sockets.clear();
     _lineBuffers.clear();
     _blockBuffers.clear();
-    await _stateController.close();
+    if (!_stateController.isClosed) {
+      await _stateController.close();
+    }
   }
 }

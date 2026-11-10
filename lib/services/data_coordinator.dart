@@ -239,7 +239,9 @@ class DataCoordinator {
   Future<void> dispose() async {
     await _cuClient.stop();
     await _displayClient.stop();
-    await _updateController.close();
+    if (!_updateController.isClosed) {
+      await _updateController.close();
+    }
     await database.close();
   }
 }

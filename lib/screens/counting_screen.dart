@@ -28,8 +28,6 @@ class _CountingScreenState extends State<CountingScreen>
   static const Color _primary = Color(0xFF1A1A42);
   static const Color _primaryLight = Color(0xFF3D3D7A);
   static const Color _primaryDark = Color(0xFF12122E);
-  static const Color _primarySoft = Color(0xFFE8E8F0);
-  static const Color _primarySofter = Color(0xFFF5F5F9);
   static const Color _white = Color(0xFFFFFFFF);
   static const Color _bgPrimary = Color(0xFFF8F9FC);
   static const Color _bgCard = Color(0xFFFFFFFF);
@@ -40,16 +38,15 @@ class _CountingScreenState extends State<CountingScreen>
   static const Color _border = Color(0xFFDCDCE8);
   static const Color _success = Color(0xFF10B981);
   static const Color _error = Color(0xFFEF4444);
-  static const Color _warning = Color(0xFFF59E0B);
   static const Color _headerLight = Color(0xFFEEF2FF);
   static const Color _logBg = Color(0xFF0F0F1E);
 
   static const Map<DisplayLogLevel, Color> _logColors = {
-    DisplayLogLevel.info:    Color(0xFF94A3B8),
+    DisplayLogLevel.info: Color(0xFF94A3B8),
     DisplayLogLevel.success: Color(0xFF10B981),
     DisplayLogLevel.warning: Color(0xFFF59E0B),
-    DisplayLogLevel.error:   Color(0xFFEF4444),
-    DisplayLogLevel.data:    Color(0xFF6366F1),
+    DisplayLogLevel.error: Color(0xFFEF4444),
+    DisplayLogLevel.data: Color(0xFF6366F1),
   };
 
   // CU accent colors for visual differentiation.
@@ -411,7 +408,7 @@ class _CountingScreenState extends State<CountingScreen>
               const SizedBox(height: 12),
               if (_serverError != null)
                 _buildErrorBanner(_serverError!)
-              else ...[  
+              else ...[
                 Expanded(
                   flex: _logPanelExpanded ? 3 : 5,
                   child: _buildMainContent(),
@@ -478,11 +475,15 @@ class _CountingScreenState extends State<CountingScreen>
             _serverStarted ? _success : const Color(0xFFF59E0B),
           ),
           const SizedBox(width: 10),
-          _buildStatusChip('CU: $connectedCUs/${AppConfig.totalCUs}',
-              connectedCUs > 0 ? _success : _error),
+          _buildStatusChip(
+            'CU: $connectedCUs/${AppConfig.totalCUs}',
+            connectedCUs > 0 ? _success : _error,
+          ),
           const SizedBox(width: 10),
-          _buildStatusChip('DISPLAYS: $displayCount/2',
-              displayCount > 0 ? _success : const Color(0xFFF59E0B)),
+          _buildStatusChip(
+            'DISPLAYS: $displayCount/2',
+            displayCount > 0 ? _success : const Color(0xFFF59E0B),
+          ),
           const Spacer(),
           // CU indicator dots.
           ...AppConfig.cuIds.asMap().entries.map((e) {
@@ -499,7 +500,9 @@ class _CountingScreenState extends State<CountingScreen>
           const SizedBox(width: 8),
           // Log toggle button.
           Tooltip(
-            message: _logPanelExpanded ? 'Hide Display Logs' : 'Show Display Logs',
+            message: _logPanelExpanded
+                ? 'Hide Display Logs'
+                : 'Show Display Logs',
             child: _buildIconButton(
               _logPanelExpanded
                   ? Icons.terminal_rounded
@@ -511,8 +514,11 @@ class _CountingScreenState extends State<CountingScreen>
             ),
           ),
           const SizedBox(width: 8),
-          _buildIconButton(Icons.restart_alt_rounded, _handleHardReset,
-              color: _error.withOpacity(0.8)),
+          _buildIconButton(
+            Icons.restart_alt_rounded,
+            _handleHardReset,
+            color: _error.withOpacity(0.8),
+          ),
         ],
       ),
     );
@@ -570,7 +576,9 @@ class _CountingScreenState extends State<CountingScreen>
               : _white.withOpacity(0.06),
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
-            color: connected ? accentColor.withOpacity(0.6) : _white.withOpacity(0.15),
+            color: connected
+                ? accentColor.withOpacity(0.6)
+                : _white.withOpacity(0.15),
           ),
         ),
         child: Row(
@@ -638,13 +646,13 @@ class _CountingScreenState extends State<CountingScreen>
           Expanded(
             child: Text(
               'Server error: $error',
-              style: const TextStyle(color: _error, fontWeight: FontWeight.w600),
+              style: const TextStyle(
+                color: _error,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
-          TextButton(
-            onPressed: _startSystem,
-            child: const Text('Retry'),
-          ),
+          TextButton(onPressed: _startSystem, child: const Text('Retry')),
         ],
       ),
     );
@@ -766,9 +774,15 @@ class _CountingScreenState extends State<CountingScreen>
           // Candidate rows.
           Expanded(
             child: candidates.isEmpty
-                ? _buildEmptyState('Waiting for data...', Icons.hourglass_empty_rounded)
+                ? _buildEmptyState(
+                    'Waiting for data...',
+                    Icons.hourglass_empty_rounded,
+                  )
                 : ListView.builder(
-                    padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 6),
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 4,
+                      horizontal: 6,
+                    ),
                     itemCount: candidates.length,
                     itemBuilder: (context, index) {
                       final name = candidates[index];
@@ -870,11 +884,7 @@ class _CountingScreenState extends State<CountingScreen>
     );
   }
 
-  Widget _buildGroupCandidateRow(
-    String name,
-    List<String> cuIds,
-    int index,
-  ) {
+  Widget _buildGroupCandidateRow(String name, List<String> cuIds, int index) {
     final animCtrl = _countAnimations[name];
 
     Widget countWidget(String cuId) {
@@ -983,9 +993,10 @@ class _CountingScreenState extends State<CountingScreen>
             final cuId = e.value;
             final colorIdx = AppConfig.cuIds.indexOf(cuId);
             final color = colorIdx >= 0 ? _cuColors[colorIdx] : _primary;
-            final total = (_coordinator.cuCounts[cuId] ?? {})
-                .values
-                .fold<int>(0, (a, b) => a + b);
+            final total = (_coordinator.cuCounts[cuId] ?? {}).values.fold<int>(
+              0,
+              (a, b) => a + b,
+            );
             return SizedBox(
               width: 70,
               child: Text(
@@ -1009,14 +1020,18 @@ class _CountingScreenState extends State<CountingScreen>
   // ─────────────────────────────────────────────────────────────────────────
 
   Widget _buildCumulativeTotalsPanel(List<String> candidates) {
-    final grandTotal = _coordinator.candidateTotals.values
-        .fold<int>(0, (a, b) => a + b);
+    final grandTotal = _coordinator.candidateTotals.values.fold<int>(
+      0,
+      (a, b) => a + b,
+    );
 
     // Sort by total votes descending for the totals panel.
     final sorted = List<String>.from(candidates)
-      ..sort((a, b) =>
-          (_coordinator.candidateTotals[b] ?? 0)
-              .compareTo(_coordinator.candidateTotals[a] ?? 0));
+      ..sort(
+        (a, b) => (_coordinator.candidateTotals[b] ?? 0).compareTo(
+          _coordinator.candidateTotals[a] ?? 0,
+        ),
+      );
 
     return Container(
       decoration: BoxDecoration(
@@ -1063,8 +1078,10 @@ class _CountingScreenState extends State<CountingScreen>
                   ),
                 ),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
                   decoration: BoxDecoration(
                     color: _white.withOpacity(0.2),
                     borderRadius: BorderRadius.circular(8),
@@ -1138,17 +1155,17 @@ class _CountingScreenState extends State<CountingScreen>
                   )
                 : ListView.builder(
                     padding: const EdgeInsets.symmetric(
-                        vertical: 4, horizontal: 6),
+                      vertical: 4,
+                      horizontal: 6,
+                    ),
                     itemCount: sorted.length,
                     itemBuilder: (context, index) {
                       final name = sorted[index];
-                      final total =
-                          _coordinator.candidateTotals[name] ?? 0;
+                      final total = _coordinator.candidateTotals[name] ?? 0;
                       final maxTotal = sorted.isNotEmpty
                           ? (_coordinator.candidateTotals[sorted[0]] ?? 1)
                           : 1;
-                      final pct =
-                          maxTotal > 0 ? total / maxTotal : 0.0;
+                      final pct = maxTotal > 0 ? total / maxTotal : 0.0;
                       return _buildTotalRow(name, total, pct, index);
                     },
                   ),
@@ -1199,12 +1216,7 @@ class _CountingScreenState extends State<CountingScreen>
     );
   }
 
-  Widget _buildTotalRow(
-    String name,
-    int total,
-    double barPercent,
-    int index,
-  ) {
+  Widget _buildTotalRow(String name, int total, double barPercent, int index) {
     final animCtrl = _countAnimations[name];
 
     return Container(
@@ -1267,7 +1279,9 @@ class _CountingScreenState extends State<CountingScreen>
                       : 0.0;
                   return Container(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 6),
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
                     decoration: BoxDecoration(
                       color: Color.lerp(
                         _primaryLight.withOpacity(0.1),
@@ -1335,7 +1349,7 @@ class _CountingScreenState extends State<CountingScreen>
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(icon, size: 36, color: _textMuted.withOpacity(0.4)),
+          Icon(icon, size: 36, color: _textMuted.withValues(alpha: 0.4)),
           const SizedBox(height: 12),
           Text(
             message,
@@ -1346,6 +1360,187 @@ class _CountingScreenState extends State<CountingScreen>
               fontWeight: FontWeight.w600,
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Display Transmission Log Panel
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildDisplayLogPanel() {
+    final logs = _coordinator.displayLogHistory;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: _logBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _white.withValues(alpha: 0.08)),
+      ),
+      child: Column(
+        children: [
+          // Panel header / toggle bar
+          GestureDetector(
+            onTap: () => setState(() => _logPanelExpanded = !_logPanelExpanded),
+            behavior: HitTestBehavior.opaque,
+            child: Container(
+              height: 34,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: _white.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.only(
+                  topLeft: Radius.circular(10),
+                  topRight: Radius.circular(10),
+                  bottomLeft: _logPanelExpanded
+                      ? Radius.zero
+                      : Radius.circular(10),
+                  bottomRight: _logPanelExpanded
+                      ? Radius.zero
+                      : Radius.circular(10),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.terminal_rounded,
+                    size: 13,
+                    color: _white.withValues(alpha: 0.5),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Display Transmission Log',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _white.withValues(alpha: 0.6),
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _white.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '${logs.length} entries',
+                      style: TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w600,
+                        color: _white.withValues(alpha: 0.4),
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  Icon(
+                    _logPanelExpanded
+                        ? Icons.keyboard_arrow_down_rounded
+                        : Icons.keyboard_arrow_up_rounded,
+                    size: 16,
+                    color: _white.withValues(alpha: 0.4),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          // Scrollable log entries (only visible when expanded)
+          if (_logPanelExpanded)
+            Expanded(
+              child: logs.isEmpty
+                  ? Center(
+                      child: Text(
+                        'No display log entries yet',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _white.withValues(alpha: 0.3),
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: _logScrollController,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      itemCount: logs.length,
+                      itemBuilder: (context, index) {
+                        final entry = logs[index];
+                        final color =
+                            _logColors[entry.level] ?? const Color(0xFF94A3B8);
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 1),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // Timestamp
+                              Text(
+                                entry.formattedTime,
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontFamily: 'monospace',
+                                  color: _white.withValues(alpha: 0.3),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              // Level tag
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: color.withValues(alpha: 0.15),
+                                  borderRadius: BorderRadius.circular(3),
+                                ),
+                                child: Text(
+                                  entry.levelTag,
+                                  style: TextStyle(
+                                    fontSize: 8,
+                                    fontWeight: FontWeight.w900,
+                                    color: color,
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              // Message
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      entry.message,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: _white.withValues(alpha: 0.75),
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    if (entry.detail != null)
+                                      Text(
+                                        entry.detail!,
+                                        style: TextStyle(
+                                          fontSize: 9,
+                                          color: _white.withValues(alpha: 0.4),
+                                          fontStyle: FontStyle.italic,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
         ],
       ),
     );

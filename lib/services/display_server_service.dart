@@ -16,26 +16,28 @@ class DisplayLogEntry {
   final String message;
   final String? detail;
 
-  DisplayLogEntry({
-    required this.level,
-    required this.message,
-    this.detail,
-  }) : timestamp = DateTime.now();
+  DisplayLogEntry({required this.level, required this.message, this.detail})
+    : timestamp = DateTime.now();
 
   String get levelTag {
     switch (level) {
-      case DisplayLogLevel.info:    return 'INFO';
-      case DisplayLogLevel.success: return 'OK';
-      case DisplayLogLevel.warning: return 'WARN';
-      case DisplayLogLevel.error:   return 'ERR';
-      case DisplayLogLevel.data:    return 'DATA';
+      case DisplayLogLevel.info:
+        return 'INFO';
+      case DisplayLogLevel.success:
+        return 'OK';
+      case DisplayLogLevel.warning:
+        return 'WARN';
+      case DisplayLogLevel.error:
+        return 'ERR';
+      case DisplayLogLevel.data:
+        return 'DATA';
     }
   }
 
   String get formattedTime {
-    final h  = timestamp.hour.toString().padLeft(2, '0');
-    final m  = timestamp.minute.toString().padLeft(2, '0');
-    final s  = timestamp.second.toString().padLeft(2, '0');
+    final h = timestamp.hour.toString().padLeft(2, '0');
+    final m = timestamp.minute.toString().padLeft(2, '0');
+    final s = timestamp.second.toString().padLeft(2, '0');
     final ms = timestamp.millisecond.toString().padLeft(3, '0');
     return '$h:$m:$s.$ms';
   }
@@ -92,8 +94,7 @@ class DisplayClientService {
   final List<DisplayLogEntry> logHistory = [];
   static const int _maxLogEntries = 500;
 
-  final _logController =
-      StreamController<DisplayLogEntry>.broadcast();
+  final _logController = StreamController<DisplayLogEntry>.broadcast();
   Stream<DisplayLogEntry> get logStream => _logController.stream;
 
   // ── State stream ─────────────────────────────────────────────────────────────
@@ -109,14 +110,18 @@ class DisplayClientService {
     _running = true;
 
     if (AppConfig.displayIps.isEmpty) {
-      _log(DisplayLogLevel.warning,
-          '[Master→Displays] No display IPs configured — display service inactive');
+      _log(
+        DisplayLogLevel.warning,
+        '[Master→Displays] No display IPs configured — display service inactive',
+      );
       return;
     }
 
-    _log(DisplayLogLevel.info,
-        '[Master→Displays] Starting outbound connections to ${AppConfig.displayIps.length} display(s)',
-        'IPs: ${AppConfig.displayIps.join(", ")} | Port: ${AppConfig.displayListenPort}');
+    _log(
+      DisplayLogLevel.info,
+      '[Master→Displays] Starting outbound connections to ${AppConfig.displayIps.length} display(s)',
+      'IPs: ${AppConfig.displayIps.join(", ")} | Port: ${AppConfig.displayListenPort}',
+    );
 
     for (int i = 0; i < AppConfig.displayIps.length; i++) {
       _pushCount[i] = 0;
@@ -129,8 +134,10 @@ class DisplayClientService {
   void _connectToDisplay(int idx, String ip) {
     if (!_running) return;
 
-    _log(DisplayLogLevel.info,
-        '[Master→Display${idx + 1}] Connecting to $ip:${AppConfig.displayListenPort}...');
+    _log(
+      DisplayLogLevel.info,
+      '[Master→Display${idx + 1}] Connecting to $ip:${AppConfig.displayListenPort}...',
+    );
 
     Socket.connect(
           ip,
@@ -158,22 +165,28 @@ class DisplayClientService {
           socket.listen(
             (_) {},
             onError: (e) {
-              _log(DisplayLogLevel.error,
-                  '[Master→Display${idx + 1}] Socket error: $e');
+              _log(
+                DisplayLogLevel.error,
+                '[Master→Display${idx + 1}] Socket error: $e',
+              );
               _handleDisconnect(idx, socket, ip);
             },
             onDone: () {
-              _log(DisplayLogLevel.warning,
-                  '[Master→Display${idx + 1}] Disconnected from $ip');
+              _log(
+                DisplayLogLevel.warning,
+                '[Master→Display${idx + 1}] Disconnected from $ip',
+              );
               _handleDisconnect(idx, socket, ip);
             },
             cancelOnError: false,
           );
         })
         .catchError((e) {
-          _log(DisplayLogLevel.error,
-              '[Master→Display${idx + 1}] Failed to connect to $ip: $e',
-              'Will retry in ${AppConfig.reconnectDelayMs}ms');
+          _log(
+            DisplayLogLevel.error,
+            '[Master→Display${idx + 1}] Failed to connect to $ip: $e',
+            'Will retry in ${AppConfig.reconnectDelayMs}ms',
+          );
           _scheduleReconnect(idx, ip);
         });
   }
@@ -183,11 +196,15 @@ class DisplayClientService {
   void _sendTrigger(Socket socket, int idx) {
     try {
       socket.write('${AppConfig.displayTriggerMessage}\n');
-      _log(DisplayLogLevel.info,
-          '[Master→Display${idx + 1}] → Sent trigger "${AppConfig.displayTriggerMessage}"');
+      _log(
+        DisplayLogLevel.info,
+        '[Master→Display${idx + 1}] → Sent trigger "${AppConfig.displayTriggerMessage}"',
+      );
     } catch (e) {
-      _log(DisplayLogLevel.error,
-          '[Master→Display${idx + 1}] Failed to send trigger: $e');
+      _log(
+        DisplayLogLevel.error,
+        '[Master→Display${idx + 1}] Failed to send trigger: $e',
+      );
     }
   }
 
@@ -202,8 +219,10 @@ class DisplayClientService {
       socket.destroy();
     } catch (_) {}
 
-    _log(DisplayLogLevel.warning,
-        '[Master→Display${idx + 1}] Scheduling reconnect in ${AppConfig.reconnectDelayMs}ms...');
+    _log(
+      DisplayLogLevel.warning,
+      '[Master→Display${idx + 1}] Scheduling reconnect in ${AppConfig.reconnectDelayMs}ms...',
+    );
 
     // Schedule reconnect — CU data continues flowing regardless.
     _scheduleReconnect(idx, ip);
@@ -245,12 +264,14 @@ class DisplayClientService {
       _log(
         DisplayLogLevel.data,
         '[Master→Display${idx + 1}] → SNAPSHOT #${_pushCount[idx]} sent '
-        '($candidateCount candidates, Grand Total: $grandTotal)',
+            '($candidateCount candidates, Grand Total: $grandTotal)',
         'Payload size: ${payload.length} bytes',
       );
     } catch (e) {
-      _log(DisplayLogLevel.error,
-          '[Master→Display${idx + 1}] Failed to send snapshot: $e');
+      _log(
+        DisplayLogLevel.error,
+        '[Master→Display${idx + 1}] Failed to send snapshot: $e',
+      );
     }
   }
 
@@ -268,21 +289,27 @@ class DisplayClientService {
     _cuStatus = Map.from(cuStatus);
 
     if (_sockets.isEmpty) {
-      _log(DisplayLogLevel.info,
-          '[Master→Displays] Data updated — no displays connected, snapshot cached for reconnect');
+      _log(
+        DisplayLogLevel.info,
+        '[Master→Displays] Data updated — no displays connected, snapshot cached for reconnect',
+      );
       return;
     }
 
-    _log(DisplayLogLevel.info,
-        '[Master→Displays] Pushing snapshot to ${_sockets.length} connected display(s)...');
+    _log(
+      DisplayLogLevel.info,
+      '[Master→Displays] Pushing snapshot to ${_sockets.length} connected display(s)...',
+    );
 
     final deadSockets = <int>[];
     for (final entry in _sockets.entries) {
       try {
         _sendSnapshot(entry.value, entry.key);
       } catch (e) {
-        _log(DisplayLogLevel.error,
-            '[Master→Display${entry.key + 1}] Push failed — marking for reconnect: $e');
+        _log(
+          DisplayLogLevel.error,
+          '[Master→Display${entry.key + 1}] Push failed — marking for reconnect: $e',
+        );
         deadSockets.add(entry.key);
       }
     }
@@ -327,7 +354,11 @@ class DisplayClientService {
   // ── Logging ──────────────────────────────────────────────────────────────────
 
   void _log(DisplayLogLevel level, String message, [String? detail]) {
-    final entry = DisplayLogEntry(level: level, message: message, detail: detail);
+    final entry = DisplayLogEntry(
+      level: level,
+      message: message,
+      detail: detail,
+    );
     logHistory.add(entry);
     if (logHistory.length > _maxLogEntries) {
       logHistory.removeAt(0);
@@ -353,7 +384,11 @@ class DisplayClientService {
       } catch (_) {}
     }
     _sockets.clear();
-    await _stateController.close();
-    await _logController.close();
+    if (!_stateController.isClosed) {
+      await _stateController.close();
+    }
+    if (!_logController.isClosed) {
+      await _logController.close();
+    }
   }
 }

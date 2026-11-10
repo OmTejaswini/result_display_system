@@ -437,6 +437,8 @@ class DisplayServerService {
     _running = false;
     _masterConnected = false;
 
+    debugPrint('[DisplayServer] [INFO] Display server stopped');
+
     try {
       _masterSocket?.destroy();
     } catch (_) {}
@@ -447,9 +449,11 @@ class DisplayServerService {
     } catch (_) {}
     _server = null;
 
-    await _snapshotController.close();
-    await _logController.close();
-
-    _log(LogLevel.info, 'Display server stopped');
+    if (!_snapshotController.isClosed) {
+      await _snapshotController.close();
+    }
+    if (!_logController.isClosed) {
+      await _logController.close();
+    }
   }
 }
