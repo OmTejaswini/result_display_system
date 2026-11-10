@@ -302,13 +302,19 @@ class DisplayServerService {
 
       final ts = (json['ts'] as num?)?.toInt() ?? 0;
 
-      // Build ordered candidate list from all known sources.
-      final allCandidates = <String>{};
-      allCandidates.addAll(totals.keys);
-      for (final m in cuCounts.values) {
-        allCandidates.addAll(m.keys);
+      // Build ordered candidate list from master or all known sources.
+      final rawNames = json['candidate_names'] as List<dynamic>?;
+      List<String> candidateNames;
+      if (rawNames != null && rawNames.isNotEmpty) {
+        candidateNames = rawNames.map((e) => e.toString()).toList();
+      } else {
+        final allCandidates = <String>{};
+        allCandidates.addAll(totals.keys);
+        for (final m in cuCounts.values) {
+          allCandidates.addAll(m.keys);
+        }
+        candidateNames = allCandidates.toList()..sort();
       }
-      final candidateNames = allCandidates.toList()..sort();
 
       _snapshot = DisplaySnapshot(
         cuCounts: cuCounts,

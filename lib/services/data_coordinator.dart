@@ -82,6 +82,7 @@ class DataCoordinator {
       cuCounts: cuCounts,
       totals: candidateTotals,
       cuStatus: cuConnected,
+      candidateNames: candidateNames,
     );
   }
 
@@ -160,6 +161,7 @@ class DataCoordinator {
       cuCounts: cuCounts,
       totals: candidateTotals,
       cuStatus: cuConnected,
+      candidateNames: candidateNames,
     );
 
     // Notify UI to rebuild.
@@ -227,6 +229,7 @@ class DataCoordinator {
       cuCounts: cuCounts,
       totals: candidateTotals,
       cuStatus: cuConnected,
+      candidateNames: candidateNames,
     );
 
     if (!_updateController.isClosed) {

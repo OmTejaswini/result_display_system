@@ -86,6 +86,7 @@ class DisplayClientService {
   Map<String, Map<String, int>> _cuCounts = {};
   Map<String, int> _totals = {};
   Map<String, bool> _cuStatus = {};
+  List<String> _candidateNames = [];
 
   // Push counters per display.
   final Map<int, int> _pushCount = {};
@@ -251,6 +252,7 @@ class DisplayClientService {
         'cu_counts': _cuCounts,
         'totals': _totals,
         'cu_status': _cuStatus,
+        'candidate_names': _candidateNames,
         'ts': DateTime.now().millisecondsSinceEpoch,
       });
       socket.write(payload + '\n');
@@ -281,12 +283,22 @@ class DisplayClientService {
     required Map<String, Map<String, int>> cuCounts,
     required Map<String, int> totals,
     required Map<String, bool> cuStatus,
+    List<String>? candidateNames,
   }) {
     // Always update the cached snapshot, regardless of display connectivity.
     // This ensures new connections always get the latest data.
     _cuCounts = Map.from(cuCounts);
     _totals = Map.from(totals);
     _cuStatus = Map.from(cuStatus);
+    if (candidateNames != null && candidateNames.isNotEmpty) {
+      _candidateNames = List.from(candidateNames);
+    } else if (_candidateNames.isEmpty) {
+      final all = <String>{...totals.keys};
+      for (final m in cuCounts.values) {
+        all.addAll(m.keys);
+      }
+      _candidateNames = all.toList();
+    }
 
     if (_sockets.isEmpty) {
       _log(
