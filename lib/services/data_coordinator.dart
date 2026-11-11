@@ -43,6 +43,10 @@ class DataCoordinator {
       {}; // cuLabel → {candName → count}
   final Map<String, List<String>> cuMeta =
       {}; // cuLabel → pre-candidate metadata lines
+  final Map<String, Map<String, dynamic>> cuCurrentCandidate =
+      {}; // cuLabel → {'name': candName, 'votes': count} while streaming
+  final Map<String, bool> cuCompleted =
+      {}; // cuLabel → true once END is received for current round
   final Map<String, int> candidateTotals =
       {}; // candName → total across all CUs
   final Map<String, bool> cuConnected = {}; // cuLabel → connected?
@@ -62,6 +66,7 @@ class DataCoordinator {
       onData: _onCuData,
       onCandidateUpdate: _onCandidateLine,
       onMetaLine: _onMetaLine,
+      onBlockComplete: _onBlockComplete,
       onStatus: _onCuStatus,
       onLog: _log,
     );
@@ -71,6 +76,7 @@ class DataCoordinator {
       cuConnected[id] = false;
       cuCounts[id] = {};
       cuMeta[id] = [];
+      cuCompleted[id] = false;
     }
   }
 
@@ -117,6 +123,7 @@ class DataCoordinator {
       cuCounts.clear();
       for (final id in AppConfig.cuIds) {
         cuCounts[id] = allCounts[id] ?? {};
+        cuCompleted[id] = cuCounts[id]!.isNotEmpty;
       }
 
       candidateTotals
@@ -138,6 +145,11 @@ class DataCoordinator {
       for (final cu in cus) {
         if (cuConnected.containsKey(cu.cuId)) {
           cuConnected[cu.cuId] = false;
+        }
+        if (cuMeta.containsKey(cu.cuId) &&
+            cuMeta[cu.cuId]!.isEmpty &&
+            cu.cuSlNum.isNotEmpty) {
+          cuMeta[cu.cuId] = ['SLNUM,${cu.cuSlNum}'];
         }
       }
 
@@ -164,15 +176,47 @@ class DataCoordinator {
       list
         ..clear()
         ..add(line);
+      // Start of a new round for this CU: clear previous-round candidate votes
+      // and mark stream in progress until END arrives.
+      cuCounts[cuLabel] = {};
+      cuCurrentCandidate.remove(cuLabel);
+      cuCompleted[cuLabel] = false;
+      _recomputeAllTotalsAndNames();
+      if (!_updateController.isClosed) {
+        _updateController.add(
+          DataUpdate(type: UpdateType.countUpdate, cuId: cuLabel),
+        );
+      }
     } else {
       list.add(line);
     }
     _pushDisplayUpdate();
   }
 
+  void _recomputeAllTotalsAndNames() {
+    final activeCandidates = <String>{};
+    for (final m in cuCounts.values) {
+      activeCandidates.addAll(m.keys);
+    }
+    candidateNames
+      ..clear()
+      ..addAll(activeCandidates)
+      ..sort(_compareCandidateNames);
+
+    candidateTotals.clear();
+    for (final cand in candidateNames) {
+      candidateTotals[cand] = cuCounts.values.fold<int>(
+        0,
+        (sum, m) => sum + (m[cand] ?? 0),
+      );
+    }
+  }
+
   void _onCandidateLine(String cuLabel, String candName, int count) {
     cuCounts.putIfAbsent(cuLabel, () => {});
     cuCounts[cuLabel]![candName] = count;
+    cuCurrentCandidate[cuLabel] = {'name': candName, 'votes': count};
+    cuCompleted[cuLabel] = false;
 
     if (!candidateNames.contains(candName)) {
       candidateNames.add(candName);
@@ -240,6 +284,9 @@ class DataCoordinator {
       'Recalculated Grand Total: $grandTotal votes (${candidateNames.length} candidates)',
     );
 
+    cuCompleted[cuLabel] = true;
+    cuCurrentCandidate.remove(cuLabel);
+
     // Push updated snapshot to all WebSocket display clients.
     _pushDisplayUpdate();
 
@@ -252,6 +299,20 @@ class DataCoordinator {
           candidateName: null,
           count: result.totalPolled,
         ),
+      );
+    }
+  }
+
+  /// Called when END arrives for a duplicate block so the CU panel transitions
+  /// from single-candidate streaming view to the full results table.
+  void _onBlockComplete(String cuLabel) {
+    cuCompleted[cuLabel] = true;
+    cuCurrentCandidate.remove(cuLabel);
+    _pushDisplayUpdate();
+
+    if (!_updateController.isClosed) {
+      _updateController.add(
+        DataUpdate(type: UpdateType.countUpdate, cuId: cuLabel),
       );
     }
   }
@@ -290,6 +351,11 @@ class DataCoordinator {
         for (final entry in cuMeta.entries)
           entry.key: List.unmodifiable(entry.value),
       },
+      cuCurrentCandidate: {
+        for (final entry in cuCurrentCandidate.entries)
+          entry.key: Map.unmodifiable(entry.value),
+      },
+      cuCompleted: Map.unmodifiable(cuCompleted),
       cuStatus: Map.unmodifiable(cuConnected),
       totalPolled: totalPolled,
     );
@@ -332,11 +398,14 @@ class DataCoordinator {
 
     cuCounts.clear();
     cuMeta.clear();
+    cuCurrentCandidate.clear();
+    cuCompleted.clear();
     candidateTotals.clear();
     candidateNames.clear();
     for (final id in AppConfig.cuIds) {
       cuCounts[id] = {};
       cuMeta[id] = [];
+      cuCompleted[id] = false;
       cuConnected[id] = false;
     }
 

@@ -50,6 +50,8 @@ typedef CuCandidateLineCallback =
 
 typedef CuMetaLineCallback = void Function(String cuLabel, String line);
 
+typedef CuBlockCompleteCallback = void Function(String cuLabel);
+
 typedef CuStatusCallback = void Function(String cuId, bool connected);
 
 typedef CuLogCallback =
@@ -60,6 +62,7 @@ class CuClientService {
   final CuBatchDataCallback onData;
   final CuCandidateLineCallback? onCandidateUpdate;
   final CuMetaLineCallback? onMetaLine;
+  final CuBlockCompleteCallback? onBlockComplete;
   final CuStatusCallback onStatus;
   final CuLogCallback? onLog;
 
@@ -91,6 +94,7 @@ class CuClientService {
     required this.onStatus,
     this.onCandidateUpdate,
     this.onMetaLine,
+    this.onBlockComplete,
     this.onLog,
   }) : _database = database;
 
@@ -283,6 +287,7 @@ class CuClientService {
         DisplayLogLevel.info,
         '[STAGE 4: DB-DEDUP] Duplicate block from $cuLabel (SLNUM: ${result.slNum}) skipped by in-memory cache',
       );
+      onBlockComplete?.call(cuLabel);
       return;
     }
 
@@ -322,6 +327,7 @@ class CuClientService {
           DisplayLogLevel.info,
           '[STAGE 4: DB-DEDUP] SQLite database deduplicated block for $cuLabel (SLNUM: ${result.slNum}) — skipping',
         );
+        onBlockComplete?.call(cuLabel);
       }
     } catch (e) {
       _log(

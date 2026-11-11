@@ -43,6 +43,8 @@ class WebSocketDisplayServer {
   List<String> _cachedCandidateNames = [];
   Map<String, Map<String, int>> _cachedCuData = {};
   Map<String, List<String>> _cachedCuMeta = {};
+  Map<String, Map<String, dynamic>> _cachedCuCurrentCandidate = {};
+  Map<String, bool> _cachedCuCompleted = {};
   Map<String, bool> _cachedCuStatus = {};
   int _cachedTotalPolled = 0;
 
@@ -55,8 +57,7 @@ class WebSocketDisplayServer {
   // ── Connection counts ────────────────────────────────────────────────────
   int get display1ClientCount => _clients[0]!.length;
   int get display2ClientCount => _clients[1]!.length;
-  int get totalClientCount =>
-      _clients[0]!.length + _clients[1]!.length;
+  int get totalClientCount => _clients[0]!.length + _clients[1]!.length;
 
   // ── Start ────────────────────────────────────────────────────────────────
 
@@ -83,7 +84,7 @@ class WebSocketDisplayServer {
         DisplayLogLevel.success,
         '[WS-SERVER] ✓ Listening on port $boundPort',
         'Display 1: ${DisplayWebConfig.display1Url}\n'
-        'Display 2: ${DisplayWebConfig.display2Url}',
+            'Display 2: ${DisplayWebConfig.display2Url}',
       );
 
       _server!.listen(
@@ -136,10 +137,7 @@ class WebSocketDisplayServer {
         // Root → redirect to display1 as a convenience.
         request.response
           ..statusCode = HttpStatus.movedPermanently
-          ..headers.set(
-            'Location',
-            DisplayWebConfig.display1Route,
-          )
+          ..headers.set('Location', DisplayWebConfig.display1Route)
           ..close();
       } else {
         request.response
@@ -181,7 +179,7 @@ class WebSocketDisplayServer {
       _log(
         DisplayLogLevel.success,
         '[WS-SERVER] ✓ Display ${displayIndex + 1} client connected '
-        '(${_clients[displayIndex]!.length} total on this channel)',
+            '(${_clients[displayIndex]!.length} total on this channel)',
         'Remote: ${request.connectionInfo?.remoteAddress.address ?? "unknown"}',
       );
 
@@ -229,9 +227,17 @@ class WebSocketDisplayServer {
     // Only include per-CU data for the CUs assigned to this display.
     final cuDataSlice = <String, Map<String, int>>{};
     final cuMetaSlice = <String, List<String>>{};
+    final cuCurrentSlice = <String, Map<String, dynamic>>{};
+    final cuCompletedSlice = <String, bool>{};
     for (final cuId in assignedCUs) {
       cuDataSlice[cuId] = _cachedCuData[cuId] ?? {};
       cuMetaSlice[cuId] = _cachedCuMeta[cuId] ?? [];
+      if (_cachedCuCurrentCandidate.containsKey(cuId)) {
+        cuCurrentSlice[cuId] = _cachedCuCurrentCandidate[cuId]!;
+      }
+      if (_cachedCuCompleted.containsKey(cuId)) {
+        cuCompletedSlice[cuId] = _cachedCuCompleted[cuId]!;
+      }
     }
 
     return jsonEncode({
@@ -240,6 +246,8 @@ class WebSocketDisplayServer {
       'candidate_names': _cachedCandidateNames,
       'cu_data': cuDataSlice,
       'cu_meta': cuMetaSlice,
+      'cu_current_candidate': cuCurrentSlice,
+      'cu_completed': cuCompletedSlice,
       'cu_status': _cachedCuStatus,
       'total_polled': _cachedTotalPolled,
       'assigned_cus': assignedCUs,
@@ -268,6 +276,8 @@ class WebSocketDisplayServer {
     required List<String> candidateNames,
     required Map<String, Map<String, int>> cuData,
     Map<String, List<String>> cuMeta = const {},
+    Map<String, Map<String, dynamic>> cuCurrentCandidate = const {},
+    Map<String, bool> cuCompleted = const {},
     required Map<String, bool> cuStatus,
     required int totalPolled,
   }) {
@@ -275,12 +285,12 @@ class WebSocketDisplayServer {
     // so reconnecting clients immediately receive fresh state).
     _cachedCumulative = Map.from(cumulative);
     _cachedCandidateNames = List.from(candidateNames);
-    _cachedCuData = {
-      for (final e in cuData.entries) e.key: Map.from(e.value),
+    _cachedCuData = {for (final e in cuData.entries) e.key: Map.from(e.value)};
+    _cachedCuMeta = {for (final e in cuMeta.entries) e.key: List.from(e.value)};
+    _cachedCuCurrentCandidate = {
+      for (final e in cuCurrentCandidate.entries) e.key: Map.from(e.value),
     };
-    _cachedCuMeta = {
-      for (final e in cuMeta.entries) e.key: List.from(e.value),
-    };
+    _cachedCuCompleted = Map.from(cuCompleted);
     _cachedCuStatus = Map.from(cuStatus);
     _cachedTotalPolled = totalPolled;
 
@@ -294,6 +304,8 @@ class WebSocketDisplayServer {
     _cachedCandidateNames = [];
     _cachedCuData = {};
     _cachedCuMeta = {};
+    _cachedCuCurrentCandidate = {};
+    _cachedCuCompleted = {};
     _cachedCuStatus = {};
     _cachedTotalPolled = 0;
 
@@ -575,6 +587,9 @@ class WebSocketDisplayServer {
       z-index: 1;
     }
     thead th.num { text-align: right; }
+    thead th.cu-col-a { color: var(--cu-a); width: 78px; }
+    thead th.cu-col-b { color: var(--cu-b); width: 78px; }
+    thead th.cum-col  { color: var(--primary); background: var(--header-light); width: 100px; }
     tbody tr { border-bottom: 1px solid var(--border); transition: background 0.15s; }
     tbody tr:hover { background: var(--bg-alt); }
     tbody tr.even { background: var(--bg-alt); }
@@ -585,31 +600,67 @@ class WebSocketDisplayServer {
       white-space: nowrap;
     }
     td.num  { text-align: right; font-variant-numeric: tabular-nums; }
+    td.cu-val-a { color: var(--cu-a); font-weight: 700; }
+    td.cu-val-b { color: var(--cu-b); font-weight: 700; }
+    td.cum-val  { color: var(--primary); font-weight: 800; background: rgba(99,102,241,0.04); }
     td.name { font-weight: 600; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
-    td.rank { color: var(--text-muted); font-size: 11px; width: 30px; }
+    td.rank { color: var(--text-muted); font-size: 11px; width: 34px; }
     .vote-cell { font-weight: 700; }
     .total-row td { font-weight: 800; border-top: 2px solid var(--border); background: var(--header-light); }
 
     /* ── CU live panel ───────────────────────────────────────────────── */
+    .cu-header-info {
+      min-width: 0;
+      flex: 1;
+    }
+    .cu-meta-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 2px 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      line-height: 1.35;
+    }
+    .cu-meta-item strong {
+      color: var(--primary);
+      font-weight: 700;
+    }
+    .cu-meta-sep {
+      color: var(--border);
+      font-weight: 700;
+    }
     .cu-live-content {
       flex: 1;
       display: flex;
       flex-direction: column;
       overflow: hidden;
     }
-    .cu-predata {
-      padding: 8px 16px;
-      background: #FAFAFA;
-      border-bottom: 1px solid var(--border);
-      flex-shrink: 0;
+    .cu-current-view {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg-card);
+      padding: 16px 24px;
+      text-align: center;
     }
-    .cu-predata-line {
-      font-size: 11px;
-      color: var(--text-muted);
-      font-family: 'Cascadia Code', 'Consolas', monospace;
-      line-height: 1.6;
+    .cu-current-cand {
+      font-size: clamp(28px, 3.6vw, 48px);
+      font-weight: 800;
+      color: var(--text);
+      letter-spacing: 0.5px;
+      line-height: 1.2;
     }
-    .cu-predata-line.highlight { color: var(--primary); font-weight: 600; }
+    .cu-current-votes {
+      font-size: clamp(24px, 3vw, 42px);
+      font-weight: 800;
+      color: var(--text);
+      margin-top: 6px;
+      font-variant-numeric: tabular-nums;
+    }
 
     /* ── Status / empty states ───────────────────────────────────────── */
     .empty-state {
@@ -692,7 +743,9 @@ class WebSocketDisplayServer {
             <tr>
               <th class="rank">#</th>
               <th>Candidate</th>
-              <th class="num">Total Votes</th>
+              <th class="num cu-col-a">$cuALabel</th>
+              <th class="num cu-col-b">$cuBLabel</th>
+              <th class="num cum-col">Cumulative</th>
             </tr>
           </thead>
           <tbody id="cumulativeTbody"></tbody>
@@ -706,15 +759,18 @@ class WebSocketDisplayServer {
       <!-- CU-A panel -->
       <div class="cu-panel">
         <div class="panel-header cu-a-header">
-          <div>
+          <div class="cu-header-info">
             <div class="panel-title">📡 $cuALabel — Live Data</div>
-            <div class="panel-subtitle">Individual CU results</div>
+            <div class="cu-meta-line" id="cuA-meta">Individual CU results</div>
           </div>
           <span class="panel-badge badge-indigo" id="cuA-totalBadge">0 votes</span>
         </div>
         <div class="cu-live-content">
-          <div class="cu-predata" id="cuA-predata" style="display:none"></div>
-          <div class="table-scroll">
+          <div class="cu-current-view" id="cuA-current" style="display:none">
+            <div class="cu-current-cand" id="cuA-currentCand"></div>
+            <div class="cu-current-votes" id="cuA-currentVotes"></div>
+          </div>
+          <div class="table-scroll" id="cuA-tableScroll">
             <div class="empty-state" id="cuA-empty">
               <div class="empty-icon">📡</div>
               <div class="empty-label">$cuALabel not connected</div>
@@ -725,7 +781,7 @@ class WebSocketDisplayServer {
                 <tr>
                   <th class="rank">#</th>
                   <th>Candidate</th>
-                  <th class="num">Votes</th>
+                  <th class="num" style="width:96px">Votes</th>
                 </tr>
               </thead>
               <tbody id="cuA-tbody"></tbody>
@@ -737,15 +793,18 @@ class WebSocketDisplayServer {
       <!-- CU-B panel -->
       <div class="cu-panel">
         <div class="panel-header cu-b-header">
-          <div>
+          <div class="cu-header-info">
             <div class="panel-title">📡 $cuBLabel — Live Data</div>
-            <div class="panel-subtitle">Individual CU results</div>
+            <div class="cu-meta-line" id="cuB-meta">Individual CU results</div>
           </div>
           <span class="panel-badge badge-sky" id="cuB-totalBadge">0 votes</span>
         </div>
         <div class="cu-live-content">
-          <div class="cu-predata" id="cuB-predata" style="display:none"></div>
-          <div class="table-scroll">
+          <div class="cu-current-view" id="cuB-current" style="display:none">
+            <div class="cu-current-cand" id="cuB-currentCand"></div>
+            <div class="cu-current-votes" id="cuB-currentVotes"></div>
+          </div>
+          <div class="table-scroll" id="cuB-tableScroll">
             <div class="empty-state" id="cuB-empty">
               <div class="empty-icon">📡</div>
               <div class="empty-label">$cuBLabel not connected</div>
@@ -756,7 +815,7 @@ class WebSocketDisplayServer {
                 <tr>
                   <th class="rank">#</th>
                   <th>Candidate</th>
-                  <th class="num">Votes</th>
+                  <th class="num" style="width:96px">Votes</th>
                 </tr>
               </thead>
               <tbody id="cuB-tbody"></tbody>
@@ -844,12 +903,14 @@ class WebSocketDisplayServer {
 
   // ── Render full snapshot ───────────────────────────────────────────────
   function renderSnapshot(msg) {
-    const candidateNames = msg.candidate_names || [];
-    const cumulative     = msg.cumulative || {};
-    const cuData         = msg.cu_data || {};
-    const cuMeta         = msg.cu_meta || {};
-    const cuStatus       = msg.cu_status || {};
-    const totalPolled    = msg.total_polled || 0;
+    const candidateNames     = msg.candidate_names || [];
+    const cumulative         = msg.cumulative || {};
+    const cuData             = msg.cu_data || {};
+    const cuMeta             = msg.cu_meta || {};
+    const cuCurrentCandidate = msg.cu_current_candidate || {};
+    const cuCompleted        = msg.cu_completed || {};
+    const cuStatus           = msg.cu_status || {};
+    const totalPolled        = msg.total_polled || 0;
 
     // Update CU status dots.
     Object.entries(cuStatus).forEach(([id, connected]) => updateCuDot(id, connected));
@@ -857,14 +918,32 @@ class WebSocketDisplayServer {
     // Update total polled badge.
     document.getElementById('totalPolledBadge').textContent = 'Total: ' + totalPolled.toLocaleString();
 
-    // Render cumulative table.
-    renderCumulativeTable(candidateNames, cumulative);
+    // Render cumulative table with CU_A, CU_B, and Cumulative columns.
+    renderCumulativeTable(candidateNames, cumulative, cuData);
 
     // Render CU-A panel.
-    renderCuPanel('cuA', CU_A, cuData[CU_A] || {}, candidateNames, cuStatus[CU_A], cuMeta[CU_A] || []);
+    renderCuPanel(
+      'cuA',
+      CU_A,
+      cuData[CU_A] || {},
+      candidateNames,
+      cuStatus[CU_A],
+      cuMeta[CU_A] || [],
+      cuCurrentCandidate[CU_A] || null,
+      cuCompleted[CU_A]
+    );
 
     // Render CU-B panel.
-    renderCuPanel('cuB', CU_B, cuData[CU_B] || {}, candidateNames, cuStatus[CU_B], cuMeta[CU_B] || []);
+    renderCuPanel(
+      'cuB',
+      CU_B,
+      cuData[CU_B] || {},
+      candidateNames,
+      cuStatus[CU_B],
+      cuMeta[CU_B] || [],
+      cuCurrentCandidate[CU_B] || null,
+      cuCompleted[CU_B]
+    );
 
     // Update last-update timestamp.
     const now = new Date(msg.ts || Date.now());
@@ -872,7 +951,7 @@ class WebSocketDisplayServer {
       'Updated: ' + now.toLocaleTimeString();
   }
 
-  function renderCumulativeTable(candidateNames, cumulative) {
+  function renderCumulativeTable(candidateNames, cumulative, cuData) {
     const tbody = document.getElementById('cumulativeTbody');
     const table = document.getElementById('cumulativeTable');
     const empty = document.getElementById('cumulativeEmpty');
@@ -886,93 +965,261 @@ class WebSocketDisplayServer {
     empty.style.display = 'none';
     table.style.display = '';
 
-    const grandTotal = candidateNames.reduce((s, n) => s + (cumulative[n] || 0), 0);
+    const votesA = (cuData && cuData[CU_A]) ? cuData[CU_A] : {};
+    const votesB = (cuData && cuData[CU_B]) ? cuData[CU_B] : {};
+
+    let totalA = 0;
+    let totalB = 0;
+    let grandTotal = 0;
     let html = '';
+
     candidateNames.forEach((name, i) => {
-      const votes = cumulative[name] || 0;
-      const even  = i % 2 === 1 ? 'even' : '';
+      const hasA = Object.prototype.hasOwnProperty.call(votesA, name);
+      const hasB = Object.prototype.hasOwnProperty.call(votesB, name);
+      const vA = hasA ? (votesA[name] || 0) : 0;
+      const vB = hasB ? (votesB[name] || 0) : 0;
+      const cum = cumulative[name] || 0;
+
+      totalA += vA;
+      totalB += vB;
+      grandTotal += cum;
+
+      const even = i % 2 === 1 ? 'even' : '';
       html += '<tr class="' + even + '">'
         + '<td class="rank">' + (i + 1) + '</td>'
         + '<td class="name vote-cell">' + escHtml(name) + '</td>'
-        + '<td class="num vote-cell">' + votes.toLocaleString() + '</td>'
+        + '<td class="num cu-val-a">' + (hasA ? vA.toLocaleString() : '—') + '</td>'
+        + '<td class="num cu-val-b">' + (hasB ? vB.toLocaleString() : '—') + '</td>'
+        + '<td class="num cum-val">' + cum.toLocaleString() + '</td>'
         + '</tr>';
     });
+
     // Grand total row.
     html += '<tr class="total-row">'
       + '<td></td>'
-      + '<td class="name">GRAND TOTAL</td>'
-      + '<td class="num">' + grandTotal.toLocaleString() + '</td>'
+      + '<td class="name">TOTAL</td>'
+      + '<td class="num cu-val-a">' + totalA.toLocaleString() + '</td>'
+      + '<td class="num cu-val-b">' + totalB.toLocaleString() + '</td>'
+      + '<td class="num cum-val">' + grandTotal.toLocaleString() + '</td>'
       + '</tr>';
     tbody.innerHTML = html;
   }
 
-  function renderCuPanel(prefix, cuId, votes, candidateNames, isConnected, metaLines) {
-    const tbody   = document.getElementById(prefix + '-tbody');
-    const table   = document.getElementById(prefix + '-table');
-    const empty   = document.getElementById(prefix + '-empty');
-    const badge   = document.getElementById(prefix + '-totalBadge');
-    const predata = document.getElementById(prefix + '-predata');
+  function parseCuMeta(metaLines) {
+    const parsed = {
+      serialNo: '',
+      poll: '',
+      pst: '',
+      pet: '',
+      candidates: '',
+      totalPolled: '',
+      extras: [],
+    };
 
-    if (predata) {
-      if (metaLines && metaLines.length > 0) {
-        predata.style.display = 'block';
-        predata.innerHTML = metaLines.map(function(line, idx) {
-          const cls = idx === 0 || line.startsWith('SLNUM') || line.startsWith('TOTALPOLLED')
-            ? 'cu-predata-line highlight'
-            : 'cu-predata-line';
-          return '<div class="' + cls + '">' + escHtml(line) + '</div>';
-        }).join('');
-      } else {
-        predata.style.display = 'none';
-        predata.innerHTML = '';
+    (metaLines || []).forEach(rawLine => {
+      const trimmed = String(rawLine || '').trim();
+      if (!trimmed) return;
+
+      if (trimmed.startsWith('SLNUM,')) {
+        parsed.serialNo = trimmed.substring('SLNUM,'.length).trim();
+        return;
       }
+      if (trimmed.startsWith('CANDIDATES,')) {
+        parsed.candidates = trimmed.substring('CANDIDATES,'.length).trim();
+        return;
+      }
+      if (trimmed.startsWith('TOTALPOLLED,')) {
+        const raw = trimmed.substring('TOTALPOLLED,'.length).trim();
+        parsed.totalPolled = raw.startsWith('VOTES-')
+          ? raw.substring('VOTES-'.length).trim()
+          : raw;
+        return;
+      }
+
+      const body = trimmed.startsWith('POLLRESULT,')
+        ? trimmed.substring('POLLRESULT,'.length).trim()
+        : trimmed;
+
+      const tokens = body.split(/[\\s,]+/).filter(Boolean);
+      let consumedAny = false;
+      tokens.forEach(tok => {
+        if (tok.startsWith('PDT')) {
+          parsed.poll = tok;
+          consumedAny = true;
+        } else if (tok.startsWith('PST')) {
+          parsed.pst = tok.substring(3);
+          consumedAny = true;
+        } else if (tok.startsWith('PET')) {
+          parsed.pet = tok.substring(3);
+          consumedAny = true;
+        }
+      });
+      if (consumedAny) return;
+
+      const comma = trimmed.indexOf(',');
+      if (comma !== -1) {
+        parsed.extras.push({
+          label: trimmed.substring(0, comma).trim(),
+          value: trimmed.substring(comma + 1).trim(),
+        });
+      } else {
+        parsed.extras.push({ label: 'Meta', value: trimmed });
+      }
+    });
+
+    return parsed;
+  }
+
+  function renderCuMetaHeader(prefix, metaLines) {
+    const metaEl = document.getElementById(prefix + '-meta');
+    if (!metaEl) return;
+
+    if (!metaLines || metaLines.length === 0) {
+      metaEl.textContent = 'Individual CU results';
+      return;
     }
 
-    const voteKeys = Object.keys(votes);
-    const hasData = candidateNames && candidateNames.length > 0 && voteKeys.length > 0;
+    const meta = parseCuMeta(metaLines);
+    const items = [];
+    if (meta.serialNo) items.push({ label: 'Serial No', value: meta.serialNo });
+    if (meta.poll) items.push({ label: 'Poll', value: meta.poll });
+    if (meta.pst) items.push({ label: 'PST', value: meta.pst });
+    if (meta.pet) items.push({ label: 'PET', value: meta.pet });
+    if (meta.candidates) items.push({ label: 'Candidates', value: meta.candidates });
+    if (meta.totalPolled) items.push({ label: 'Polled', value: meta.totalPolled });
+    meta.extras.forEach(ex => {
+      if (ex.value) items.push(ex);
+    });
 
-    // Update connection state in empty label.
+    if (items.length === 0) {
+      metaEl.textContent = 'Individual CU results';
+      return;
+    }
+
+    metaEl.innerHTML = items
+      .map(
+        it =>
+          '<span class="cu-meta-item">' +
+          escHtml(it.label) +
+          ': <strong>' +
+          escHtml(it.value) +
+          '</strong></span>'
+      )
+      .join('<span class="cu-meta-sep">|</span>');
+  }
+
+  function renderCuPanel(
+    prefix,
+    cuId,
+    votes,
+    candidateNames,
+    isConnected,
+    metaLines,
+    currentCandidate,
+    isCompleted
+  ) {
+    const tbody       = document.getElementById(prefix + '-tbody');
+    const table       = document.getElementById(prefix + '-table');
+    const tableScroll = document.getElementById(prefix + '-tableScroll');
+    const empty       = document.getElementById(prefix + '-empty');
+    const badge       = document.getElementById(prefix + '-totalBadge');
+    const currentView = document.getElementById(prefix + '-current');
+    const currentCand = document.getElementById(prefix + '-currentCand');
+    const currentVote = document.getElementById(prefix + '-currentVotes');
+
+    // Always keep serial number & metadata displayed at the top of this CU panel.
+    renderCuMetaHeader(prefix, metaLines);
+
+    const voteKeys = Object.keys(votes);
+    const hasCandidates = voteKeys.length > 0;
+    const hasMeta = metaLines && metaLines.length > 0;
+    const hasCurrent = !!(currentCandidate && currentCandidate.name);
+
+    let cuTotal = 0;
+    voteKeys.forEach(k => {
+      cuTotal += votes[k] || 0;
+    });
+    if (badge) badge.textContent = cuTotal.toLocaleString() + ' votes';
+
+    // Show full table only after all data is received for this CU
+    // (or when cu_completed is omitted by legacy/direct pushUpdate callers).
+    const showTable =
+      hasCandidates &&
+      (isCompleted === true || (isCompleted === undefined && !hasCurrent));
+
+    if (showTable) {
+      if (currentView) currentView.style.display = 'none';
+      if (tableScroll) tableScroll.style.display = '';
+      if (empty) empty.style.display = 'none';
+      if (table) table.style.display = '';
+
+      // Show only candidates received for this particular CU, preserving natural order.
+      const cuCandidates = (candidateNames || []).filter(
+        name => Object.prototype.hasOwnProperty.call(votes, name)
+      );
+      voteKeys.forEach(k => {
+        if (!cuCandidates.includes(k)) cuCandidates.push(k);
+      });
+
+      let html = '';
+      cuCandidates.forEach((name, i) => {
+        const v = votes[name] || 0;
+        const even = i % 2 === 1 ? 'even' : '';
+        html += '<tr class="' + even + '">'
+          + '<td class="rank">' + (i + 1) + '</td>'
+          + '<td class="name">' + escHtml(name) + '</td>'
+          + '<td class="num vote-cell">' + v.toLocaleString() + '</td>'
+          + '</tr>';
+      });
+      html += '<tr class="total-row">'
+        + '<td></td>'
+        + '<td class="name">CU TOTAL (' + cuCandidates.length + ')</td>'
+        + '<td class="num">' + cuTotal.toLocaleString() + '</td>'
+        + '</tr>';
+
+      if (tbody) tbody.innerHTML = html;
+      return;
+    }
+
+    // While streaming before END: display ONLY the current candidate's data.
+    if (hasCurrent || (isCompleted === false && hasCandidates)) {
+      const candName = hasCurrent
+        ? currentCandidate.name
+        : voteKeys[voteKeys.length - 1];
+      const candVotes = hasCurrent
+        ? (currentCandidate.votes || 0)
+        : (votes[candName] || 0);
+
+      if (table) table.style.display = 'none';
+      if (tableScroll) tableScroll.style.display = 'none';
+      if (empty) empty.style.display = 'none';
+      if (currentCand) currentCand.textContent = candName;
+      if (currentVote) {
+        currentVote.textContent = 'VOTES: ' + Number(candVotes).toLocaleString();
+      }
+      if (currentView) currentView.style.display = 'flex';
+      return;
+    }
+
+    // No candidate data received yet for this round: show waiting state.
+    if (currentView) currentView.style.display = 'none';
+    if (table) table.style.display = 'none';
+    if (tableScroll) tableScroll.style.display = '';
     if (empty) {
+      empty.style.display = 'flex';
       const lbl = empty.querySelector('.empty-label');
       const sub = empty.querySelector('.empty-sub');
-      if (isConnected) {
+      if (hasMeta) {
+        if (lbl) lbl.textContent = 'Receiving ' + cuId + ' data';
+        if (sub) sub.textContent = 'Waiting for candidate votes...';
+      } else if (isConnected) {
         if (lbl) lbl.textContent = cuId + ' connected';
-        if (sub) sub.textContent = (metaLines && metaLines.length > 0)
-          ? 'Receiving header metadata — waiting for candidate votes'
-          : (hasData ? 'Displaying data' : 'Waiting for first result block');
+        if (sub) sub.textContent = 'Waiting for first result block';
       } else {
         if (lbl) lbl.textContent = cuId + ' not connected';
         if (sub) sub.textContent = 'Waiting for connection from ' + cuId;
       }
     }
-
-    if (!hasData) {
-      if (table) table.style.display = 'none';
-      if (empty) empty.style.display = 'flex';
-      if (badge) badge.textContent = '0 votes';
-      return;
-    }
-
-    if (empty) empty.style.display = 'none';
-    if (table) table.style.display = '';
-
-    let cuTotal = 0;
-    let html = '';
-    if (candidateNames && candidateNames.length > 0) {
-      candidateNames.forEach((name, i) => {
-        const hasVal = Object.prototype.hasOwnProperty.call(votes, name);
-        const v = hasVal ? (votes[name] || 0) : 0;
-        cuTotal += v;
-        const even = i % 2 === 1 ? 'even' : '';
-        html += '<tr class="' + even + '">'
-          + '<td class="rank">' + (i + 1) + '</td>'
-          + '<td class="name">' + escHtml(name) + '</td>'
-          + '<td class="num vote-cell">' + (hasVal ? v.toLocaleString() : '—') + '</td>'
-          + '</tr>';
-      });
-    }
-    if (tbody) tbody.innerHTML = html;
-    if (badge) badge.textContent = cuTotal.toLocaleString() + ' votes';
   }
 
   // ── CU dot helpers ─────────────────────────────────────────────────────
@@ -1011,9 +1258,25 @@ class WebSocketDisplayServer {
       const el = document.getElementById(id);
       if (el) el.innerHTML = '';
     });
-    ['cuA-predata', 'cuB-predata'].forEach(id => {
+    ['cuA-meta', 'cuB-meta'].forEach(id => {
       const el = document.getElementById(id);
-      if (el) { el.innerHTML = ''; el.style.display = 'none'; }
+      if (el) el.textContent = 'Individual CU results';
+    });
+    ['cuA-totalBadge', 'cuB-totalBadge'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = '0 votes';
+    });
+    ['cuA-current', 'cuB-current'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'none';
+    });
+    ['cuA-currentCand', 'cuA-currentVotes', 'cuB-currentCand', 'cuB-currentVotes'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = '';
+    });
+    ['cuA-tableScroll', 'cuB-tableScroll'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = '';
     });
     ['cumulativeTable', 'cuA-table', 'cuB-table'].forEach(id => {
       const el = document.getElementById(id);
@@ -1052,7 +1315,11 @@ class WebSocketDisplayServer {
   }
 
   void _log(DisplayLogLevel level, String message, [String? detail]) {
-    final entry = DisplayLogEntry(level: level, message: message, detail: detail);
+    final entry = DisplayLogEntry(
+      level: level,
+      message: message,
+      detail: detail,
+    );
     logHistory.add(entry);
     if (logHistory.length > _maxLogEntries) {
       logHistory.removeAt(0);
@@ -1091,4 +1358,3 @@ class WebSocketDisplayServer {
     _log(DisplayLogLevel.info, '[WS-SERVER] Server stopped');
   }
 }
-
