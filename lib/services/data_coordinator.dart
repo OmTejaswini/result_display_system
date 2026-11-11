@@ -41,6 +41,8 @@ class DataCoordinator {
   // Keys are AppConfig.cuIds labels (e.g. 'CU1') for UI grouping.
   final Map<String, Map<String, int>> cuCounts =
       {}; // cuLabel → {candName → count}
+  final Map<String, List<String>> cuMeta =
+      {}; // cuLabel → pre-candidate metadata lines
   final Map<String, int> candidateTotals =
       {}; // candName → total across all CUs
   final Map<String, bool> cuConnected = {}; // cuLabel → connected?
@@ -58,6 +60,8 @@ class DataCoordinator {
     _cuClient = CuClientService(
       database: database,
       onData: _onCuData,
+      onCandidateUpdate: _onCandidateLine,
+      onMetaLine: _onMetaLine,
       onStatus: _onCuStatus,
       onLog: _log,
     );
@@ -66,6 +70,7 @@ class DataCoordinator {
     for (final id in AppConfig.cuIds) {
       cuConnected[id] = false;
       cuCounts[id] = {};
+      cuMeta[id] = [];
     }
   }
 
@@ -126,7 +131,8 @@ class DataCoordinator {
       }
       candidateNames
         ..clear()
-        ..addAll(allCandidates);
+        ..addAll(allCandidates)
+        ..sort(_compareCandidateNames);
 
       // All CUs start as disconnected on load; live status comes from the client.
       for (final cu in cus) {
@@ -150,6 +156,48 @@ class DataCoordinator {
     }
   }
 
+  // -- Live line-level callbacks (streaming before END) ------------------------
+
+  void _onMetaLine(String cuLabel, String line) {
+    final list = cuMeta.putIfAbsent(cuLabel, () => []);
+    if (line.startsWith('POLLRESULT')) {
+      list
+        ..clear()
+        ..add(line);
+    } else {
+      list.add(line);
+    }
+    _pushDisplayUpdate();
+  }
+
+  void _onCandidateLine(String cuLabel, String candName, int count) {
+    cuCounts.putIfAbsent(cuLabel, () => {});
+    cuCounts[cuLabel]![candName] = count;
+
+    if (!candidateNames.contains(candName)) {
+      candidateNames.add(candName);
+      candidateNames.sort(_compareCandidateNames);
+    }
+
+    candidateTotals[candName] = cuCounts.values.fold<int>(
+      0,
+      (sum, m) => sum + (m[candName] ?? 0),
+    );
+
+    _pushDisplayUpdate();
+
+    if (!_updateController.isClosed) {
+      _updateController.add(
+        DataUpdate(
+          type: UpdateType.countUpdate,
+          cuId: cuLabel,
+          candidateName: candName,
+          count: count,
+        ),
+      );
+    }
+  }
+
   // -- CU batch data callback (called from CuClientService) --------------------
 
   /// Called once per complete POLLRESULT block after it has been committed
@@ -159,6 +207,7 @@ class DataCoordinator {
     cuCounts.putIfAbsent(cuLabel, () => {});
 
     // Update all candidate vote counts for this CU.
+    var addedCandidate = false;
     for (final entry in result.candidateVotes.entries) {
       final candName = entry.key;
       final count = entry.value;
@@ -168,7 +217,11 @@ class DataCoordinator {
       // Track candidate in ordered list if newly seen.
       if (!candidateNames.contains(candName)) {
         candidateNames.add(candName);
+        addedCandidate = true;
       }
+    }
+    if (addedCandidate) {
+      candidateNames.sort(_compareCandidateNames);
     }
 
     // Recompute cumulative totals for every candidate in this block.
@@ -224,8 +277,7 @@ class DataCoordinator {
 
   /// Builds the display payload and broadcasts to all WebSocket clients.
   void _pushDisplayUpdate() {
-    final totalPolled =
-        candidateTotals.values.fold<int>(0, (a, b) => a + b);
+    final totalPolled = candidateTotals.values.fold<int>(0, (a, b) => a + b);
 
     _wsServer.pushUpdate(
       cumulative: Map.unmodifiable(candidateTotals),
@@ -233,6 +285,10 @@ class DataCoordinator {
       cuData: {
         for (final entry in cuCounts.entries)
           entry.key: Map.unmodifiable(entry.value),
+      },
+      cuMeta: {
+        for (final entry in cuMeta.entries)
+          entry.key: List.unmodifiable(entry.value),
       },
       cuStatus: Map.unmodifiable(cuConnected),
       totalPolled: totalPolled,
@@ -258,12 +314,10 @@ class DataCoordinator {
       candidateTotals[candidateName] ?? 0;
 
   /// Stream of display log entries — subscribe in the UI to show a live log panel.
-  Stream<DisplayLogEntry> get displayLogStream =>
-      _legacyLogService.logStream;
+  Stream<DisplayLogEntry> get displayLogStream => _legacyLogService.logStream;
 
   /// Full log history (for initial render of the log panel).
-  List<DisplayLogEntry> get displayLogHistory =>
-      _legacyLogService.logHistory;
+  List<DisplayLogEntry> get displayLogHistory => _legacyLogService.logHistory;
 
   // -- Hard reset ---------------------------------------------------------------
 
@@ -274,12 +328,15 @@ class DataCoordinator {
     );
 
     await database.hardReset();
+    _cuClient.clearDedupCache();
 
     cuCounts.clear();
+    cuMeta.clear();
     candidateTotals.clear();
     candidateNames.clear();
     for (final id in AppConfig.cuIds) {
       cuCounts[id] = {};
+      cuMeta[id] = [];
       cuConnected[id] = false;
     }
 
@@ -294,6 +351,24 @@ class DataCoordinator {
     if (!_updateController.isClosed) {
       _updateController.add(DataUpdate(type: UpdateType.hardReset));
     }
+  }
+
+  // -- Candidate sorting helper -------------------------------------------------
+
+  static int _compareCandidateNames(String a, String b) {
+    final numA = _extractTrailingInt(a);
+    final numB = _extractTrailingInt(b);
+    if (numA != null && numB != null) {
+      final cmp = numA.compareTo(numB);
+      if (cmp != 0) return cmp;
+    }
+    return a.compareTo(b);
+  }
+
+  static int? _extractTrailingInt(String s) {
+    final match = RegExp(r'(\d+)$').firstMatch(s.trim());
+    if (match == null) return null;
+    return int.tryParse(match.group(1)!);
   }
 
   // -- Dispose -----------------------------------------------------------------

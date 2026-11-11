@@ -27,8 +27,13 @@ import '../services/display_server_service.dart'; // for DisplayLogLevel / Displ
 // ─────────────────────────────────────────────────────────────────────────────
 
 class WebSocketDisplayServer {
+  final int port;
   bool _running = false;
   HttpServer? _server;
+
+  WebSocketDisplayServer({this.port = DisplayWebConfig.httpPort});
+
+  int get boundPort => _server?.port ?? port;
 
   // Active WebSocket clients, keyed by display index (0 = display1, 1 = display2).
   final Map<int, List<WebSocket>> _clients = {0: [], 1: []};
@@ -37,6 +42,7 @@ class WebSocketDisplayServer {
   Map<String, int> _cachedCumulative = {};
   List<String> _cachedCandidateNames = [];
   Map<String, Map<String, int>> _cachedCuData = {};
+  Map<String, List<String>> _cachedCuMeta = {};
   Map<String, bool> _cachedCuStatus = {};
   int _cachedTotalPolled = 0;
 
@@ -61,7 +67,7 @@ class WebSocketDisplayServer {
     _log(
       DisplayLogLevel.info,
       '[WS-SERVER] Starting HTTP+WebSocket display server on '
-      '${DisplayWebConfig.bindAddress}:${DisplayWebConfig.httpPort}',
+      '${DisplayWebConfig.bindAddress}:$port',
     );
 
     try {
@@ -69,13 +75,13 @@ class WebSocketDisplayServer {
         DisplayWebConfig.bindAddress == '0.0.0.0'
             ? InternetAddress.anyIPv4
             : InternetAddress(DisplayWebConfig.bindAddress),
-        DisplayWebConfig.httpPort,
+        port,
         shared: false,
       );
 
       _log(
         DisplayLogLevel.success,
-        '[WS-SERVER] ✓ Listening on port ${DisplayWebConfig.httpPort}',
+        '[WS-SERVER] ✓ Listening on port $boundPort',
         'Display 1: ${DisplayWebConfig.display1Url}\n'
         'Display 2: ${DisplayWebConfig.display2Url}',
       );
@@ -91,8 +97,8 @@ class WebSocketDisplayServer {
       _running = false;
       _log(
         DisplayLogLevel.error,
-        '[WS-SERVER] ✗ Failed to bind on port ${DisplayWebConfig.httpPort}: $e',
-        'Make sure port ${DisplayWebConfig.httpPort} is not already in use.',
+        '[WS-SERVER] ✗ Failed to bind on port $port: $e',
+        'Make sure port $port is not already in use.',
       );
       rethrow;
     }
@@ -222,8 +228,10 @@ class WebSocketDisplayServer {
 
     // Only include per-CU data for the CUs assigned to this display.
     final cuDataSlice = <String, Map<String, int>>{};
+    final cuMetaSlice = <String, List<String>>{};
     for (final cuId in assignedCUs) {
       cuDataSlice[cuId] = _cachedCuData[cuId] ?? {};
+      cuMetaSlice[cuId] = _cachedCuMeta[cuId] ?? [];
     }
 
     return jsonEncode({
@@ -231,6 +239,7 @@ class WebSocketDisplayServer {
       'cumulative': _cachedCumulative,
       'candidate_names': _cachedCandidateNames,
       'cu_data': cuDataSlice,
+      'cu_meta': cuMetaSlice,
       'cu_status': _cachedCuStatus,
       'total_polled': _cachedTotalPolled,
       'assigned_cus': assignedCUs,
@@ -258,6 +267,7 @@ class WebSocketDisplayServer {
     required Map<String, int> cumulative,
     required List<String> candidateNames,
     required Map<String, Map<String, int>> cuData,
+    Map<String, List<String>> cuMeta = const {},
     required Map<String, bool> cuStatus,
     required int totalPolled,
   }) {
@@ -267,6 +277,9 @@ class WebSocketDisplayServer {
     _cachedCandidateNames = List.from(candidateNames);
     _cachedCuData = {
       for (final e in cuData.entries) e.key: Map.from(e.value),
+    };
+    _cachedCuMeta = {
+      for (final e in cuMeta.entries) e.key: List.from(e.value),
     };
     _cachedCuStatus = Map.from(cuStatus);
     _cachedTotalPolled = totalPolled;
@@ -280,6 +293,7 @@ class WebSocketDisplayServer {
     _cachedCumulative = {};
     _cachedCandidateNames = [];
     _cachedCuData = {};
+    _cachedCuMeta = {};
     _cachedCuStatus = {};
     _cachedTotalPolled = 0;
 
@@ -833,6 +847,7 @@ class WebSocketDisplayServer {
     const candidateNames = msg.candidate_names || [];
     const cumulative     = msg.cumulative || {};
     const cuData         = msg.cu_data || {};
+    const cuMeta         = msg.cu_meta || {};
     const cuStatus       = msg.cu_status || {};
     const totalPolled    = msg.total_polled || 0;
 
@@ -846,10 +861,10 @@ class WebSocketDisplayServer {
     renderCumulativeTable(candidateNames, cumulative);
 
     // Render CU-A panel.
-    renderCuPanel('cuA', CU_A, cuData[CU_A] || {}, candidateNames, cuStatus[CU_A]);
+    renderCuPanel('cuA', CU_A, cuData[CU_A] || {}, candidateNames, cuStatus[CU_A], cuMeta[CU_A] || []);
 
     // Render CU-B panel.
-    renderCuPanel('cuB', CU_B, cuData[CU_B] || {}, candidateNames, cuStatus[CU_B]);
+    renderCuPanel('cuB', CU_B, cuData[CU_B] || {}, candidateNames, cuStatus[CU_B], cuMeta[CU_B] || []);
 
     // Update last-update timestamp.
     const now = new Date(msg.ts || Date.now());
@@ -891,14 +906,30 @@ class WebSocketDisplayServer {
     tbody.innerHTML = html;
   }
 
-  function renderCuPanel(prefix, cuId, votes, candidateNames, isConnected) {
-    const tbody  = document.getElementById(prefix + '-tbody');
-    const table  = document.getElementById(prefix + '-table');
-    const empty  = document.getElementById(prefix + '-empty');
-    const badge  = document.getElementById(prefix + '-totalBadge');
+  function renderCuPanel(prefix, cuId, votes, candidateNames, isConnected, metaLines) {
+    const tbody   = document.getElementById(prefix + '-tbody');
+    const table   = document.getElementById(prefix + '-table');
+    const empty   = document.getElementById(prefix + '-empty');
+    const badge   = document.getElementById(prefix + '-totalBadge');
+    const predata = document.getElementById(prefix + '-predata');
 
-    const hasData = candidateNames && candidateNames.length > 0 &&
-                    Object.keys(votes).some(k => (votes[k] || 0) > 0);
+    if (predata) {
+      if (metaLines && metaLines.length > 0) {
+        predata.style.display = 'block';
+        predata.innerHTML = metaLines.map(function(line, idx) {
+          const cls = idx === 0 || line.startsWith('SLNUM') || line.startsWith('TOTALPOLLED')
+            ? 'cu-predata-line highlight'
+            : 'cu-predata-line';
+          return '<div class="' + cls + '">' + escHtml(line) + '</div>';
+        }).join('');
+      } else {
+        predata.style.display = 'none';
+        predata.innerHTML = '';
+      }
+    }
+
+    const voteKeys = Object.keys(votes);
+    const hasData = candidateNames && candidateNames.length > 0 && voteKeys.length > 0;
 
     // Update connection state in empty label.
     if (empty) {
@@ -906,7 +937,9 @@ class WebSocketDisplayServer {
       const sub = empty.querySelector('.empty-sub');
       if (isConnected) {
         if (lbl) lbl.textContent = cuId + ' connected';
-        if (sub) sub.textContent = hasData ? 'Displaying data' : 'Waiting for first result block';
+        if (sub) sub.textContent = (metaLines && metaLines.length > 0)
+          ? 'Receiving header metadata — waiting for candidate votes'
+          : (hasData ? 'Displaying data' : 'Waiting for first result block');
       } else {
         if (lbl) lbl.textContent = cuId + ' not connected';
         if (sub) sub.textContent = 'Waiting for connection from ' + cuId;
@@ -927,13 +960,14 @@ class WebSocketDisplayServer {
     let html = '';
     if (candidateNames && candidateNames.length > 0) {
       candidateNames.forEach((name, i) => {
-        const v = votes[name] || 0;
+        const hasVal = Object.prototype.hasOwnProperty.call(votes, name);
+        const v = hasVal ? (votes[name] || 0) : 0;
         cuTotal += v;
         const even = i % 2 === 1 ? 'even' : '';
         html += '<tr class="' + even + '">'
           + '<td class="rank">' + (i + 1) + '</td>'
           + '<td class="name">' + escHtml(name) + '</td>'
-          + '<td class="num vote-cell">' + v.toLocaleString() + '</td>'
+          + '<td class="num vote-cell">' + (hasVal ? v.toLocaleString() : '—') + '</td>'
           + '</tr>';
       });
     }
@@ -976,6 +1010,10 @@ class WebSocketDisplayServer {
     ['cumulativeTbody', 'cuA-tbody', 'cuB-tbody'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.innerHTML = '';
+    });
+    ['cuA-predata', 'cuB-predata'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) { el.innerHTML = ''; el.style.display = 'none'; }
     });
     ['cumulativeTable', 'cuA-table', 'cuB-table'].forEach(id => {
       const el = document.getElementById(id);

@@ -167,8 +167,14 @@ class AppDatabase extends _$AppDatabase {
     bool wasNew = false;
 
     await transaction(() async {
-      // 1. Insert dedup record — ON CONFLICT DO NOTHING detects duplicates.
-      final insertedRows = await customInsert(
+      // 1. Explicit dedup check before insert so conflict detection does not
+      // rely on sqlite3_last_insert_rowid() from prior statements.
+      final existingLog = await (select(
+        messageLog,
+      )..where((t) => t.messageId.equals(dedupKey))).getSingleOrNull();
+      if (existingLog != null) return;
+
+      await customInsert(
         'INSERT OR IGNORE INTO message_log '
         '(message_id, cu_id, message_type, payload, status, received_timestamp) '
         'VALUES (?, ?, ?, ?, ?, ?)',
@@ -188,9 +194,6 @@ class AppDatabase extends _$AppDatabase {
           Variable.withInt(nowMs),
         ],
       );
-
-      // 0 rows inserted → duplicate block, skip.
-      if (insertedRows == 0) return;
 
       // 2. Upsert control_units row with SLNUM and connection info.
       await customInsert(
@@ -217,12 +220,10 @@ class AppDatabase extends _$AppDatabase {
 
         // Read existing count to compute delta for the cumulative total.
         final existing =
-            await (select(cuCandidateCounts)
-                  ..where(
-                    (t) =>
-                        t.cuId.equals(cuLabel) &
-                        t.candidateName.equals(candName),
-                  ))
+            await (select(cuCandidateCounts)..where(
+                  (t) =>
+                      t.cuId.equals(cuLabel) & t.candidateName.equals(candName),
+                ))
                 .getSingleOrNull();
 
         final oldCount = existing?.voteCount ?? 0;

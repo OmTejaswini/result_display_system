@@ -45,6 +45,11 @@ import 'display_server_service.dart';
 typedef CuBatchDataCallback =
     void Function(String cuLabel, CuPollResult result);
 
+typedef CuCandidateLineCallback =
+    void Function(String cuLabel, String candidateName, int votes);
+
+typedef CuMetaLineCallback = void Function(String cuLabel, String line);
+
 typedef CuStatusCallback = void Function(String cuId, bool connected);
 
 typedef CuLogCallback =
@@ -53,6 +58,8 @@ typedef CuLogCallback =
 class CuClientService {
   final AppDatabase _database;
   final CuBatchDataCallback onData;
+  final CuCandidateLineCallback? onCandidateUpdate;
+  final CuMetaLineCallback? onMetaLine;
   final CuStatusCallback onStatus;
   final CuLogCallback? onLog;
 
@@ -82,6 +89,8 @@ class CuClientService {
     required AppDatabase database,
     required this.onData,
     required this.onStatus,
+    this.onCandidateUpdate,
+    this.onMetaLine,
     this.onLog,
   }) : _database = database;
 
@@ -224,11 +233,12 @@ class CuClientService {
       // New block starts — reset the block buffer and start fresh.
       _blockBuffers[cuLabel] = StringBuffer();
       _blockBuffers[cuLabel]!.writeln(line);
-    } else if (line == 'END') {
+      onMetaLine?.call(cuLabel, line);
+    } else if (CuMessageParser.isEndLine(line)) {
       // Block complete — finalise and process.
       final blockBuf = _blockBuffers[cuLabel];
       if (blockBuf != null && blockBuf.isNotEmpty) {
-        blockBuf.writeln('END');
+        blockBuf.writeln(line);
         _handleCompleteBlock(cuLabel, blockBuf.toString());
       }
       // Reset for next block.
@@ -238,6 +248,12 @@ class CuClientService {
       final blockBuf = _blockBuffers[cuLabel];
       if (blockBuf != null && blockBuf.isNotEmpty) {
         blockBuf.writeln(line);
+        final candEntry = CuMessageParser.parseCandidateLine(line);
+        if (candEntry != null) {
+          onCandidateUpdate?.call(cuLabel, candEntry.key, candEntry.value);
+        } else {
+          onMetaLine?.call(cuLabel, line);
+        }
       }
     }
   }
@@ -337,6 +353,10 @@ class CuClientService {
 
   void _handleDisconnect(String cuLabel, Socket socket, String ip) async {
     if (_sockets[cuLabel] == socket) {
+      final tail = _lineBuffers[cuLabel]?.trim() ?? '';
+      if (tail.isNotEmpty && CuMessageParser.isEndLine(tail)) {
+        _processLine(cuLabel, tail);
+      }
       _sockets.remove(cuLabel);
       _lineBuffers.remove(cuLabel);
       _blockBuffers.remove(cuLabel);
@@ -372,6 +392,10 @@ class CuClientService {
   }
 
   // -- Dedup cache management ---------------------------------------------------
+
+  void clearDedupCache() {
+    _seenDedupKeys.clear();
+  }
 
   void _addToDedup(String key) {
     _seenDedupKeys.add(key);

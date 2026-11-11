@@ -70,6 +70,23 @@ class CuPollResult {
 class CuMessageParser {
   CuMessageParser._(); // Prevent instantiation.
 
+  /// Returns true if [line] marks the end of a POLLRESULT block
+  /// (either bare 'END' or 'END,None' / 'END,...').
+  static bool isEndLine(String line) =>
+      line == 'END' || line.startsWith('END,');
+
+  /// Parses a single 'CAND-N,VOTES-M' line into a candidate name & vote count,
+  /// or returns null if [line] is not a candidate vote line.
+  static MapEntry<String, int>? parseCandidateLine(String line) {
+    if (!line.startsWith('CAND-')) return null;
+    final comma = line.indexOf(',');
+    if (comma == -1) return null;
+    final candName = line.substring(0, comma).trim();
+    if (candName.isEmpty) return null;
+    final votes = _parseVotes(line.substring(comma + 1));
+    return MapEntry(candName, votes);
+  }
+
   /// Parse a complete raw block string (from POLLRESULT line through END).
   /// Returns a [CuPollResult] on success, or null if the block is malformed.
   static CuPollResult? parse(String block) {
@@ -88,14 +105,14 @@ class CuMessageParser {
       final candidateVotes = <String, int>{};
 
       for (final line in lines) {
-        // Stop at END sentinel.
-        if (line == 'END') break;
+        // Stop at END / END,None sentinel.
+        if (isEndLine(line)) break;
 
         if (line.startsWith('POLLRESULT,')) {
           // POLLRESULT,PDT27-07-2S PST11-17-15,
           pollDateTime = line.substring('POLLRESULT,'.length).trim();
-        } else if (line.startsWith('PET')) {
-          // PET11-17-40
+        } else if (line.startsWith('PET') || line.startsWith('PST')) {
+          // PET11-17-40 or PST11-17-15,PET11-17-40
           pollEndTime = line;
         } else if (line.startsWith('SLNUM,')) {
           // SLNUM,BCUEI41061
@@ -106,13 +123,10 @@ class CuMessageParser {
         } else if (line.startsWith('TOTALPOLLED,')) {
           // TOTALPOLLED,VOTES-2
           totalPolled = _parseVotes(line.substring('TOTALPOLLED,'.length));
-        } else if (line.startsWith('CAND-')) {
-          // CAND-4,VOTES-1
-          final comma = line.indexOf(',');
-          if (comma != -1) {
-            final candName = line.substring(0, comma).trim();
-            final votes = _parseVotes(line.substring(comma + 1));
-            candidateVotes[candName] = votes;
+        } else {
+          final candEntry = parseCandidateLine(line);
+          if (candEntry != null) {
+            candidateVotes[candEntry.key] = candEntry.value;
           }
         }
       }
