@@ -3,27 +3,26 @@ import '../database/database.dart';
 import '../services/cu_server_service.dart';
 import '../services/cu_message_parser.dart';
 import '../services/display_server_service.dart';
+import '../services/websocket_display_server.dart';
 import '../app_config.dart';
 import 'package:flutter/foundation.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // DataCoordinator
 //
-// Ties together the CU client, display client, and database.
+// Ties together the CU client, WebSocket display server, and database.
 // Acts as the single source of truth for in-memory state.
-// All UI state reads from this coordinator.
 //
 // Connection flow:
 //   1. start() is called when CountingScreen opens.
 //   2. CuClientService dials each CU IP (from AppConfig) and sends 'TEXT' trigger.
-//   3. DisplayClientService dials each display IP and sends 'START_DISPLAY'.
-//   4. Both services reconnect automatically on failure — the remote ends
-//      simply listen/wait forever.
+//   3. WebSocketDisplayServer starts an HTTP+WebSocket server on httpPort.
+//      Browser clients connect to /display1 or /display2 to view results.
 //
 // Data isolation guarantee:
 //   - CU data processing and DB writes are completely independent of display
-//     connection state. If all displays are disconnected or not configured,
-//     vote data continues to be received and persisted without any loss.
+//     connection state. If no displays are connected, vote data continues to
+//     be received and persisted without any loss.
 //   - Display clients receive a full snapshot when they (re-)connect, so
 //     they will always catch up with the latest state.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -31,7 +30,12 @@ import 'package:flutter/foundation.dart';
 class DataCoordinator {
   final AppDatabase database;
   late final CuClientService _cuClient;
-  late final DisplayClientService _displayClient;
+  late final WebSocketDisplayServer _wsServer;
+
+  // Keep the legacy DisplayClientService for log streaming (the UI subscribes
+  // to displayLogStream / displayLogHistory). We use it only for logging; it
+  // no longer manages display sockets.
+  final DisplayClientService _legacyLogService = DisplayClientService();
 
   // In-memory state — mirrors the database for fast UI reads.
   // Keys are AppConfig.cuIds labels (e.g. 'CU1') for UI grouping.
@@ -50,12 +54,12 @@ class DataCoordinator {
   bool _started = false;
 
   DataCoordinator({required this.database}) {
-    _displayClient = DisplayClientService();
+    _wsServer = WebSocketDisplayServer();
     _cuClient = CuClientService(
       database: database,
       onData: _onCuData,
       onStatus: _onCuStatus,
-      onLog: _displayClient.log,
+      onLog: _log,
     );
 
     // Initialise connectivity state for all configured CU labels.
@@ -65,35 +69,36 @@ class DataCoordinator {
     }
   }
 
+  // ── Convenience log delegate ─────────────────────────────────────────────
+
+  void _log(DisplayLogLevel level, String message, [String? detail]) {
+    _legacyLogService.log(level, message, detail);
+    _wsServer.log(level, message, detail);
+  }
+
   // -- Start -------------------------------------------------------------------
 
   Future<void> start() async {
     if (_started) return;
     _started = true;
 
-    _displayClient.log(
+    _log(
       DisplayLogLevel.info,
       '[STAGE 1: SYSTEM-START] Election Monitoring System initializing...',
-      'CUs: ${AppConfig.cuIds.join(", ")} | Target Displays: ${AppConfig.displayIps.length}',
+      'CUs: ${AppConfig.cuIds.join(", ")}',
     );
 
     // Load persisted state from DB so data survives app restarts.
     await _loadPersistedState();
 
+    // Start the WebSocket display server (HTTP + WS on httpPort).
+    await _wsServer.start();
+
     // Connect outbound to all CUs (retries forever on failure).
     await _cuClient.start();
 
-    // Connect outbound to all displays (completely optional — data processing
-    // is unaffected if displays are absent or disconnected).
-    await _displayClient.start();
-
-    // Push initial snapshot so any display that connects immediately sees data.
-    _displayClient.pushFullSnapshot(
-      cuCounts: cuCounts,
-      totals: candidateTotals,
-      cuStatus: cuConnected,
-      candidateNames: candidateNames,
-    );
+    // Push initial snapshot so any browser that connects sees data immediately.
+    _pushDisplayUpdate();
   }
 
   // -- Load persisted state ----------------------------------------------------
@@ -131,12 +136,13 @@ class DataCoordinator {
       }
 
       final grandTotal = candidateTotals.values.fold<int>(0, (a, b) => a + b);
-      _displayClient.log(
+      _log(
         DisplayLogLevel.info,
-        '[STAGE 1: DB-LOAD] Read persisted SQLite state: ${candidateNames.length} candidates, Grand Total: $grandTotal votes across ${cus.length} registered CUs',
+        '[STAGE 1: DB-LOAD] Read persisted SQLite state: ${candidateNames.length} candidates, '
+        'Grand Total: $grandTotal votes across ${cus.length} registered CUs',
       );
     } catch (e) {
-      _displayClient.log(
+      _log(
         DisplayLogLevel.error,
         '[STAGE 1: DB-LOAD] ✗ Failed to load persisted state from SQLite: $e',
       );
@@ -175,20 +181,14 @@ class DataCoordinator {
     }
 
     final grandTotal = candidateTotals.values.fold<int>(0, (a, b) => a + b);
-    _displayClient.log(
+    _log(
       DisplayLogLevel.data,
-      '[STAGE 5: AGGREGATE] $cuLabel block processed: +${result.totalPolled} votes polled. Recalculated Grand Total: $grandTotal votes (${candidateNames.length} candidates)',
+      '[STAGE 5: AGGREGATE] $cuLabel block processed: +${result.totalPolled} votes polled. '
+      'Recalculated Grand Total: $grandTotal votes (${candidateNames.length} candidates)',
     );
 
-    // Push full data snapshot to all connected displays.
-    // Using a full snapshot (not partial) ensures displays that reconnect
-    // after this block will get consistent data.
-    _displayClient.pushFullSnapshot(
-      cuCounts: cuCounts,
-      totals: candidateTotals,
-      cuStatus: cuConnected,
-      candidateNames: candidateNames,
-    );
+    // Push updated snapshot to all WebSocket display clients.
+    _pushDisplayUpdate();
 
     // Notify UI to rebuild.
     if (!_updateController.isClosed) {
@@ -196,8 +196,6 @@ class DataCoordinator {
         DataUpdate(
           type: UpdateType.countUpdate,
           cuId: cuLabel,
-          // candidateName is null here because this is a batch (full block)
-          // update, not a single-candidate update. The UI rebuilds all rows.
           candidateName: null,
           count: result.totalPolled,
         ),
@@ -209,7 +207,7 @@ class DataCoordinator {
 
   void _onCuStatus(String cuId, bool connected) {
     cuConnected[cuId] = connected;
-    _displayClient.updateCuStatus(cuId, connected);
+    _wsServer.pushCuStatus(cuId, connected);
 
     if (!_updateController.isClosed) {
       _updateController.add(
@@ -222,9 +220,36 @@ class DataCoordinator {
     }
   }
 
+  // -- Push display update -------------------------------------------------------
+
+  /// Builds the display payload and broadcasts to all WebSocket clients.
+  void _pushDisplayUpdate() {
+    final totalPolled =
+        candidateTotals.values.fold<int>(0, (a, b) => a + b);
+
+    _wsServer.pushUpdate(
+      cumulative: Map.unmodifiable(candidateTotals),
+      candidateNames: List.unmodifiable(candidateNames),
+      cuData: {
+        for (final entry in cuCounts.entries)
+          entry.key: Map.unmodifiable(entry.value),
+      },
+      cuStatus: Map.unmodifiable(cuConnected),
+      totalPolled: totalPolled,
+    );
+  }
+
   // -- Public getters ----------------------------------------------------------
 
-  int get connectedDisplayCount => _displayClient.connectedDisplayCount;
+  /// Number of display clients connected across both channels.
+  int get connectedDisplayCount => _wsServer.totalClientCount;
+
+  /// Number of display clients on Display 1.
+  int get display1ClientCount => _wsServer.display1ClientCount;
+
+  /// Number of display clients on Display 2.
+  int get display2ClientCount => _wsServer.display2ClientCount;
+
   int get connectedCuCount => _cuClient.connectedCuCount;
 
   Map<String, int> getCountsForCu(String cuId) => cuCounts[cuId] ?? {};
@@ -233,15 +258,17 @@ class DataCoordinator {
       candidateTotals[candidateName] ?? 0;
 
   /// Stream of display log entries — subscribe in the UI to show a live log panel.
-  Stream<DisplayLogEntry> get displayLogStream => _displayClient.logStream;
+  Stream<DisplayLogEntry> get displayLogStream =>
+      _legacyLogService.logStream;
 
   /// Full log history (for initial render of the log panel).
-  List<DisplayLogEntry> get displayLogHistory => _displayClient.logHistory;
+  List<DisplayLogEntry> get displayLogHistory =>
+      _legacyLogService.logHistory;
 
   // -- Hard reset ---------------------------------------------------------------
 
   Future<void> hardReset() async {
-    _displayClient.log(
+    _log(
       DisplayLogLevel.warning,
       '[STAGE 5: HARD-RESET] Initiating full system hard reset — clearing DB and in-memory cache...',
     );
@@ -256,17 +283,13 @@ class DataCoordinator {
       cuConnected[id] = false;
     }
 
-    _displayClient.log(
+    _log(
       DisplayLogLevel.success,
-      '[STAGE 5: HARD-RESET] ✓ Hard reset complete. Pushing zeroed snapshot to external displays.',
+      '[STAGE 5: HARD-RESET] ✓ Hard reset complete. Broadcasting reset to all display clients.',
     );
 
-    _displayClient.pushFullSnapshot(
-      cuCounts: cuCounts,
-      totals: candidateTotals,
-      cuStatus: cuConnected,
-      candidateNames: candidateNames,
-    );
+    // Broadcast reset message to all WebSocket clients.
+    _wsServer.pushReset();
 
     if (!_updateController.isClosed) {
       _updateController.add(DataUpdate(type: UpdateType.hardReset));
@@ -277,7 +300,7 @@ class DataCoordinator {
 
   Future<void> dispose() async {
     await _cuClient.stop();
-    await _displayClient.stop();
+    await _wsServer.stop();
     if (!_updateController.isClosed) {
       await _updateController.close();
     }

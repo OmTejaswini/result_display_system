@@ -1,7 +1,9 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:io';
 import '../app_config.dart';
+import '../display_web_config.dart';
 import '../database/database.dart';
 import '../services/data_coordinator.dart';
 import '../services/display_server_service.dart';
@@ -432,11 +434,41 @@ class _CountingScreenState extends State<CountingScreen>
   // Header
   // ─────────────────────────────────────────────────────────────────────────
 
+  /// Opens a display URL in the system default browser.
+  Future<void> _openDisplayInBrowser(String url) async {
+    try {
+      await Process.run('cmd', ['/c', 'start', '', url]);
+    } catch (e) {
+      if (mounted) {
+        _showInfoDialog(
+          icon: Icons.open_in_browser_rounded,
+          iconColor: _textSecondary,
+          iconBgColor: const Color(0xFFEEF2FF),
+          title: 'Open Display Manually',
+          description: 'Could not auto-open the browser.\n\nOpen this URL manually:\n$url',
+        );
+      }
+    }
+  }
+
+  /// Copies a URL to the clipboard and shows a brief tooltip.
+  void _copyUrl(String url) {
+    Clipboard.setData(ClipboardData(text: url));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Copied: $url'),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   Widget _buildHeaderPanel() {
     final connectedCUs = AppConfig.cuIds
         .where((id) => _coordinator.cuConnected[id] == true)
         .length;
-    final displayCount = _coordinator.connectedDisplayCount;
+    final d1Clients = _coordinator.display1ClientCount;
+    final d2Clients = _coordinator.display2ClientCount;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
@@ -469,9 +501,9 @@ class _CountingScreenState extends State<CountingScreen>
             ),
           ),
           const SizedBox(width: 16),
-          // Server status.
+          // Web server status.
           _buildStatusChip(
-            _serverStarted ? 'SERVER ACTIVE' : 'STARTING...',
+            _serverStarted ? 'WEB :${DisplayWebConfig.httpPort}' : 'STARTING...',
             _serverStarted ? _success : const Color(0xFFF59E0B),
           ),
           const SizedBox(width: 10),
@@ -480,10 +512,41 @@ class _CountingScreenState extends State<CountingScreen>
             connectedCUs > 0 ? _success : _error,
           ),
           const SizedBox(width: 10),
+          // Display 1 client count chip.
           _buildStatusChip(
-            'DISPLAYS: $displayCount/2',
-            displayCount > 0 ? _success : const Color(0xFFF59E0B),
+            'D1: $d1Clients',
+            d1Clients > 0 ? _success : const Color(0xFFF59E0B),
           ),
+          const SizedBox(width: 6),
+          // Display 2 client count chip.
+          _buildStatusChip(
+            'D2: $d2Clients',
+            d2Clients > 0 ? _success : const Color(0xFFF59E0B),
+          ),
+          const SizedBox(width: 10),
+          // Open Display 1 button.
+          if (_serverStarted) ...[
+            Tooltip(
+              message: 'Open Display 1 (${DisplayWebConfig.display1Url})',
+              child: _buildDisplayOpenButton(
+                'D1',
+                const Color(0xFF6366F1),
+                () => _openDisplayInBrowser(DisplayWebConfig.display1Url),
+                onLongPress: () => _copyUrl(DisplayWebConfig.display1Url),
+              ),
+            ),
+            const SizedBox(width: 6),
+            // Open Display 2 button.
+            Tooltip(
+              message: 'Open Display 2 (${DisplayWebConfig.display2Url})',
+              child: _buildDisplayOpenButton(
+                'D2',
+                const Color(0xFF0EA5E9),
+                () => _openDisplayInBrowser(DisplayWebConfig.display2Url),
+                onLongPress: () => _copyUrl(DisplayWebConfig.display2Url),
+              ),
+            ),
+          ],
           const Spacer(),
           // CU indicator dots.
           ...AppConfig.cuIds.asMap().entries.map((e) {
@@ -520,6 +583,50 @@ class _CountingScreenState extends State<CountingScreen>
             color: _error.withOpacity(0.8),
           ),
         ],
+      ),
+    );
+  }
+
+  /// A compact button to open or copy a display URL.
+  Widget _buildDisplayOpenButton(
+    String label,
+    Color accentColor,
+    VoidCallback onTap, {
+    VoidCallback? onLongPress,
+  }) {
+    return GestureDetector(
+      onLongPress: onLongPress,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: accentColor.withOpacity(0.22),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: accentColor.withOpacity(0.55)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.open_in_browser_rounded,
+                    color: _white, size: 13),
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: _white,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

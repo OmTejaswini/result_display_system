@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'counting_screen.dart';
 import '../app_config.dart';
+import '../display_web_config.dart';
 
 class ModeSelectionScreen extends StatelessWidget {
   const ModeSelectionScreen({Key? key}) : super(key: key);
@@ -81,15 +82,15 @@ class ModeSelectionScreen extends StatelessWidget {
                   ),
                   _buildInfoChip(
                     Icons.monitor,
-                    '${AppConfig.displayIps.length} Display Systems',
+                    '2 Display Screens (Browser)',
                   ),
                   _buildInfoChip(
                     Icons.lan_rounded,
                     'CUs: ${AppConfig.cuIps.join(", ")}',
                   ),
                   _buildInfoChip(
-                    Icons.cast_rounded,
-                    'Displays: ${AppConfig.displayIps.join(", ")}',
+                    Icons.wifi_rounded,
+                    'Displays: port ${DisplayWebConfig.httpPort}',
                   ),
                 ],
               ),
@@ -99,9 +100,10 @@ class ModeSelectionScreen extends StatelessWidget {
                 context,
                 title: 'Counting Screen',
                 description:
-                    'Master connects to all CUs & displays. '
-                    'Sending "${AppConfig.cuTriggerMessage}" triggers counting on all CUs. '
-                    'Displays 1 & 2 show CU1+CU2 and CU3+CU4 respectively.',
+                    'Master connects to all 4 CUs via TCP. '
+                    'An HTTP+WebSocket server on port ${DisplayWebConfig.httpPort} serves '
+                    'Display 1 & Display 2 to any browser on the LAN. '
+                    'Both displays show complete cumulative results.',
                 icon: Icons.poll_rounded,
                 accentColor: _accent,
                 onTap: () {
