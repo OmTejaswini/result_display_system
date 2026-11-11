@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:result_display_system/database/database.dart';
 import 'package:result_display_system/services/cu_message_parser.dart';
+import 'package:result_display_system/services/data_coordinator.dart';
 import 'package:result_display_system/services/websocket_display_server.dart';
 
 void main() {
@@ -92,6 +95,10 @@ END
           expect(html1, contains('id="cuA-meta"'));
           expect(html1, contains('id="cuA-current"'));
           expect(html1, contains(r'body.split(/[\s,]+/)'));
+          expect(html1, isNot(contains("label: 'Poll'")));
+          expect(html1, isNot(contains("label: 'PST'")));
+          expect(html1, isNot(contains("label: 'PET'")));
+          expect(html1, contains('font-size: clamp(20px, 2.2vw, 30px)'));
 
           final req2 = await client.get(
             '127.0.0.1',
@@ -185,6 +192,128 @@ END
           );
         } finally {
           await server.stop();
+        }
+      },
+    );
+  });
+
+  group('Multi-round persistence and cumulative retention', () {
+    test(
+      'resets CU columns to 0 on new round, retains cumulative in memory & DB, and restores on restart',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        final coordinator = DataCoordinator(database: db);
+
+        try {
+          // Round 1: CU1 & CU2 commit blocks to DB and coordinator.
+          const r1Cu1Block = '''
+POLLRESULT,PDT27-07-2S
+PST11-17-15,PET11-17-40
+SLNUM,BCUEI411
+CANDIDATES,2
+TOTALPOLLED,VOTES-20
+CAND-1,VOTES-12
+CAND-2,VOTES-8
+END,None
+''';
+          const r1Cu2Block = '''
+POLLRESULT,PDT27-07-2S
+PST11-17-15,PET11-17-40
+SLNUM,BCUEI412
+CANDIDATES,2
+TOTALPOLLED,VOTES-20
+CAND-1,VOTES-7
+CAND-2,VOTES-13
+END,None
+''';
+          final r1Cu1 = CuMessageParser.parse(r1Cu1Block)!;
+          final r1Cu2 = CuMessageParser.parse(r1Cu2Block)!;
+
+          await db.processFullPollResult(
+            cuLabel: 'CU1',
+            slNum: r1Cu1.slNum,
+            dedupKey: r1Cu1.dedupKey,
+            candidateVotes: r1Cu1.candidateVotes,
+            totalPolled: r1Cu1.totalPolled,
+          );
+          await coordinator.handleCuDataForTest('CU1', r1Cu1);
+
+          await db.processFullPollResult(
+            cuLabel: 'CU2',
+            slNum: r1Cu2.slNum,
+            dedupKey: r1Cu2.dedupKey,
+            candidateVotes: r1Cu2.candidateVotes,
+            totalPolled: r1Cu2.totalPolled,
+          );
+          await coordinator.handleCuDataForTest('CU2', r1Cu2);
+
+          expect(coordinator.candidateTotals, {'CAND-1': 19, 'CAND-2': 21});
+          expect(coordinator.cuCounts['CU1'], {'CAND-1': 12, 'CAND-2': 8});
+          expect(coordinator.cuCounts['CU2'], {'CAND-1': 7, 'CAND-2': 13});
+
+          // Round 2 starts on CU1 & CU2: CU columns reset to 0 while cumulative stays 19 / 21.
+          coordinator.handleMetaLineForTest('CU1', 'POLLRESULT,PDT27-07-2S');
+          coordinator.handleMetaLineForTest('CU2', 'POLLRESULT,PDT27-07-2S');
+
+          expect(coordinator.cuCounts['CU1'], {'CAND-1': 0, 'CAND-2': 0});
+          expect(coordinator.cuCounts['CU2'], {'CAND-1': 0, 'CAND-2': 0});
+          expect(coordinator.candidateTotals, {'CAND-1': 19, 'CAND-2': 21});
+          expect(coordinator.cuCompleted['CU1'], isFalse);
+
+          // Live candidate line arrives on CU1: adds to cumulative without losing Round 1.
+          coordinator.handleCandidateLineForTest('CU1', 'CAND-1', 5);
+          expect(coordinator.cuCounts['CU1'], {'CAND-1': 5, 'CAND-2': 0});
+          expect(coordinator.candidateTotals, {'CAND-1': 24, 'CAND-2': 21});
+          expect(coordinator.cuCurrentCandidate['CU1'], {
+            'name': 'CAND-1',
+            'votes': 5,
+          });
+
+          // Complete Round 2 on CU1 in DB and coordinator.
+          const r2Cu1Block = '''
+POLLRESULT,PDT27-07-2S
+PST11-17-15,PET11-17-40
+SLNUM,BCUEI421
+CANDIDATES,2
+TOTALPOLLED,VOTES-7
+CAND-1,VOTES-5
+CAND-2,VOTES-2
+END,None
+''';
+          final r2Cu1 = CuMessageParser.parse(r2Cu1Block)!;
+          await db.processFullPollResult(
+            cuLabel: 'CU1',
+            slNum: r2Cu1.slNum,
+            dedupKey: r2Cu1.dedupKey,
+            candidateVotes: r2Cu1.candidateVotes,
+            totalPolled: r2Cu1.totalPolled,
+          );
+          await coordinator.handleCuDataForTest('CU1', r2Cu1);
+
+          expect(coordinator.cuCounts['CU1'], {'CAND-1': 5, 'CAND-2': 2});
+          expect(coordinator.candidateTotals, {'CAND-1': 24, 'CAND-2': 23});
+          expect(await db.getCandidateTotals(), {'CAND-1': 24, 'CAND-2': 23});
+          expect((await db.getAllCuCounts())['CU1'], {'CAND-1': 5, 'CAND-2': 2});
+
+          // Simulate application restart with a fresh DataCoordinator on the same DB.
+          final restartedCoordinator = DataCoordinator(database: db);
+          await restartedCoordinator.loadPersistedStateForTest();
+
+          expect(restartedCoordinator.candidateNames, ['CAND-1', 'CAND-2']);
+          expect(restartedCoordinator.candidateTotals, {
+            'CAND-1': 24,
+            'CAND-2': 23,
+          });
+          expect(restartedCoordinator.cuCounts['CU1'], {'CAND-1': 5, 'CAND-2': 2});
+          expect(restartedCoordinator.cuCounts['CU2'], {
+            'CAND-1': 7,
+            'CAND-2': 13,
+          });
+          expect(restartedCoordinator.cuCompleted['CU1'], isTrue);
+          expect(restartedCoordinator.cuCompleted['CU2'], isTrue);
+          expect(restartedCoordinator.cuMeta['CU1'], ['SLNUM,BCUEI421']);
+        } finally {
+          await db.close();
         }
       },
     );

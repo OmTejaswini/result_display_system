@@ -108,7 +108,7 @@ class AppState extends Table {
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  AppDatabase() : super(_openConnection());
+  AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
   int get schemaVersion => 6;
@@ -213,23 +213,23 @@ class AppDatabase extends _$AppDatabase {
         ],
       );
 
-      // 3. Process each candidate's vote count.
+      // 3. Reset this CU's current-round counts to 0 before writing the new
+      // round, then add this round's votes into cumulative candidate_totals.
+      await customUpdate(
+        'UPDATE cu_candidate_counts SET vote_count = 0, updated_timestamp = ? '
+        'WHERE cu_id = ?',
+        variables: [
+          Variable.withInt(nowMs),
+          Variable.withString(cuLabel),
+        ],
+        updates: {cuCandidateCounts},
+      );
+
       for (final entry in candidateVotes.entries) {
         final candName = entry.key;
         final voteCount = entry.value;
 
-        // Read existing count to compute delta for the cumulative total.
-        final existing =
-            await (select(cuCandidateCounts)..where(
-                  (t) =>
-                      t.cuId.equals(cuLabel) & t.candidateName.equals(candName),
-                ))
-                .getSingleOrNull();
-
-        final oldCount = existing?.voteCount ?? 0;
-        final delta = voteCount - oldCount;
-
-        // Upsert cu_candidate_counts (one row per CU+candidate).
+        // Upsert cu_candidate_counts (current-round count per CU+candidate).
         await customInsert(
           'INSERT INTO cu_candidate_counts '
           '(cu_id, candidate_name, vote_count, updated_timestamp) '
@@ -245,23 +245,21 @@ class AppDatabase extends _$AppDatabase {
           ],
         );
 
-        // Update candidate_totals by delta (atomic increment / decrement).
-        if (delta != 0) {
-          await customInsert(
-            'INSERT INTO candidate_totals '
-            '(candidate_name, total_votes, updated_timestamp) '
-            'VALUES (?, ?, ?) '
-            'ON CONFLICT(candidate_name) DO UPDATE SET '
-            'total_votes = MAX(0, total_votes + ?), '
-            'updated_timestamp = excluded.updated_timestamp',
-            variables: [
-              Variable.withString(candName),
-              Variable.withInt(voteCount.clamp(0, 999999999)),
-              Variable.withInt(nowMs),
-              Variable.withInt(delta),
-            ],
-          );
-        }
+        // Add new round's vote count to candidate_totals, retaining previous rounds.
+        await customInsert(
+          'INSERT INTO candidate_totals '
+          '(candidate_name, total_votes, updated_timestamp) '
+          'VALUES (?, ?, ?) '
+          'ON CONFLICT(candidate_name) DO UPDATE SET '
+          'total_votes = MAX(0, total_votes + ?), '
+          'updated_timestamp = excluded.updated_timestamp',
+          variables: [
+            Variable.withString(candName),
+            Variable.withInt(voteCount.clamp(0, 999999999)),
+            Variable.withInt(nowMs),
+            Variable.withInt(voteCount),
+          ],
+        );
       }
 
       // 4. Update control_units total_candidates count.

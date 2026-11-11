@@ -40,15 +40,19 @@ class DataCoordinator {
   // In-memory state — mirrors the database for fast UI reads.
   // Keys are AppConfig.cuIds labels (e.g. 'CU1') for UI grouping.
   final Map<String, Map<String, int>> cuCounts =
-      {}; // cuLabel → {candName → count}
+      {}; // cuLabel → {candName → count} (current round)
   final Map<String, List<String>> cuMeta =
       {}; // cuLabel → pre-candidate metadata lines
   final Map<String, Map<String, dynamic>> cuCurrentCandidate =
       {}; // cuLabel → {'name': candName, 'votes': count} while streaming
   final Map<String, bool> cuCompleted =
       {}; // cuLabel → true once END is received for current round
+  final Map<String, int> committedTotals =
+      {}; // candName → DB-committed cumulative total across completed rounds
+  final Map<String, Map<String, int>> cuStreamingVotes =
+      {}; // cuLabel → {candName → count} for an active round before END
   final Map<String, int> candidateTotals =
-      {}; // candName → total across all CUs
+      {}; // candName → committedTotals + active streaming votes
   final Map<String, bool> cuConnected = {}; // cuLabel → connected?
   final List<String> candidateNames =
       []; // ordered list of all known candidates
@@ -105,11 +109,11 @@ class DataCoordinator {
     // Start the WebSocket display server (HTTP + WS on httpPort).
     await _wsServer.start();
 
+    // Seed the display cache immediately so connecting browsers see restored state.
+    _pushDisplayUpdate();
+
     // Connect outbound to all CUs (retries forever on failure).
     await _cuClient.start();
-
-    // Push initial snapshot so any browser that connects sees data immediately.
-    _pushDisplayUpdate();
   }
 
   // -- Load persisted state ----------------------------------------------------
@@ -121,12 +125,13 @@ class DataCoordinator {
       final cus = await database.getAllControlUnits();
 
       cuCounts.clear();
+      cuStreamingVotes.clear();
       for (final id in AppConfig.cuIds) {
-        cuCounts[id] = allCounts[id] ?? {};
+        cuCounts[id] = Map<String, int>.from(allCounts[id] ?? {});
         cuCompleted[id] = cuCounts[id]!.isNotEmpty;
       }
 
-      candidateTotals
+      committedTotals
         ..clear()
         ..addAll(totals);
 
@@ -140,6 +145,8 @@ class DataCoordinator {
         ..clear()
         ..addAll(allCandidates)
         ..sort(_compareCandidateNames);
+
+      _recomputeTotals();
 
       // All CUs start as disconnected on load; live status comes from the client.
       for (final cu in cus) {
@@ -176,12 +183,15 @@ class DataCoordinator {
       list
         ..clear()
         ..add(line);
-      // Start of a new round for this CU: clear previous-round candidate votes
-      // and mark stream in progress until END arrives.
-      cuCounts[cuLabel] = {};
+      // Start of a new round for this CU: retain previous cumulative totals,
+      // reset this CU's column values to 0, and mark stream in progress.
+      cuCounts[cuLabel] = {
+        for (final cand in candidateNames) cand: 0,
+      };
+      cuStreamingVotes[cuLabel] = {};
       cuCurrentCandidate.remove(cuLabel);
       cuCompleted[cuLabel] = false;
-      _recomputeAllTotalsAndNames();
+      _recomputeTotals();
       if (!_updateController.isClosed) {
         _updateController.add(
           DataUpdate(type: UpdateType.countUpdate, cuId: cuLabel),
@@ -193,28 +203,22 @@ class DataCoordinator {
     _pushDisplayUpdate();
   }
 
-  void _recomputeAllTotalsAndNames() {
-    final activeCandidates = <String>{};
-    for (final m in cuCounts.values) {
-      activeCandidates.addAll(m.keys);
-    }
-    candidateNames
-      ..clear()
-      ..addAll(activeCandidates)
-      ..sort(_compareCandidateNames);
-
+  void _recomputeTotals() {
     candidateTotals.clear();
     for (final cand in candidateNames) {
-      candidateTotals[cand] = cuCounts.values.fold<int>(
-        0,
-        (sum, m) => sum + (m[cand] ?? 0),
-      );
+      var total = committedTotals[cand] ?? 0;
+      for (final streaming in cuStreamingVotes.values) {
+        total += streaming[cand] ?? 0;
+      }
+      candidateTotals[cand] = total;
     }
   }
 
   void _onCandidateLine(String cuLabel, String candName, int count) {
     cuCounts.putIfAbsent(cuLabel, () => {});
     cuCounts[cuLabel]![candName] = count;
+    cuStreamingVotes.putIfAbsent(cuLabel, () => {});
+    cuStreamingVotes[cuLabel]![candName] = count;
     cuCurrentCandidate[cuLabel] = {'name': candName, 'votes': count};
     cuCompleted[cuLabel] = false;
 
@@ -223,10 +227,7 @@ class DataCoordinator {
       candidateNames.sort(_compareCandidateNames);
     }
 
-    candidateTotals[candName] = cuCounts.values.fold<int>(
-      0,
-      (sum, m) => sum + (m[candName] ?? 0),
-    );
+    _recomputeTotals();
 
     _pushDisplayUpdate();
 
@@ -246,17 +247,19 @@ class DataCoordinator {
 
   /// Called once per complete POLLRESULT block after it has been committed
   /// to the database. Updates in-memory state and notifies UI + displays.
-  void _onCuData(String cuLabel, CuPollResult result) async {
-    // Ensure the CU entry exists in the in-memory map.
-    cuCounts.putIfAbsent(cuLabel, () => {});
+  Future<void> _onCuData(String cuLabel, CuPollResult result) async {
+    // Reset this CU's round map to 0 for known candidates, then apply new votes.
+    final updatedCuMap = <String, int>{
+      for (final cand in candidateNames) cand: 0,
+    };
 
-    // Update all candidate vote counts for this CU.
     var addedCandidate = false;
     for (final entry in result.candidateVotes.entries) {
       final candName = entry.key;
       final count = entry.value;
 
-      cuCounts[cuLabel]![candName] = count;
+      updatedCuMap[candName] = count;
+      committedTotals[candName] = (committedTotals[candName] ?? 0) + count;
 
       // Track candidate in ordered list if newly seen.
       if (!candidateNames.contains(candName)) {
@@ -264,18 +267,14 @@ class DataCoordinator {
         addedCandidate = true;
       }
     }
+    cuCounts[cuLabel] = updatedCuMap;
+    cuStreamingVotes.remove(cuLabel);
+
     if (addedCandidate) {
       candidateNames.sort(_compareCandidateNames);
     }
 
-    // Recompute cumulative totals for every candidate in this block.
-    for (final candName in result.candidateVotes.keys) {
-      final newTotal = cuCounts.values.fold<int>(
-        0,
-        (sum, m) => sum + (m[candName] ?? 0),
-      );
-      candidateTotals[candName] = newTotal;
-    }
+    _recomputeTotals();
 
     final grandTotal = candidateTotals.values.fold<int>(0, (a, b) => a + b);
     _log(
@@ -304,8 +303,11 @@ class DataCoordinator {
   }
 
   /// Called when END arrives for a duplicate block so the CU panel transitions
-  /// from single-candidate streaming view to the full results table.
+  /// from single-candidate streaming view to the full results table without
+  /// double-counting into committedTotals.
   void _onBlockComplete(String cuLabel) {
+    cuStreamingVotes.remove(cuLabel);
+    _recomputeTotals();
     cuCompleted[cuLabel] = true;
     cuCurrentCandidate.remove(cuLabel);
     _pushDisplayUpdate();
@@ -400,6 +402,8 @@ class DataCoordinator {
     cuMeta.clear();
     cuCurrentCandidate.clear();
     cuCompleted.clear();
+    committedTotals.clear();
+    cuStreamingVotes.clear();
     candidateTotals.clear();
     candidateNames.clear();
     for (final id in AppConfig.cuIds) {
@@ -439,6 +443,26 @@ class DataCoordinator {
     if (match == null) return null;
     return int.tryParse(match.group(1)!);
   }
+
+  // -- Test hooks --------------------------------------------------------------
+
+  @visibleForTesting
+  Future<void> loadPersistedStateForTest() => _loadPersistedState();
+
+  @visibleForTesting
+  void handleMetaLineForTest(String cuLabel, String line) =>
+      _onMetaLine(cuLabel, line);
+
+  @visibleForTesting
+  void handleCandidateLineForTest(String cuLabel, String candName, int count) =>
+      _onCandidateLine(cuLabel, candName, count);
+
+  @visibleForTesting
+  Future<void> handleCuDataForTest(String cuLabel, CuPollResult result) =>
+      _onCuData(cuLabel, result);
+
+  @visibleForTesting
+  void handleBlockCompleteForTest(String cuLabel) => _onBlockComplete(cuLabel);
 
   // -- Dispose -----------------------------------------------------------------
 

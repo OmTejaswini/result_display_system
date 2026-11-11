@@ -648,14 +648,14 @@ class WebSocketDisplayServer {
       text-align: center;
     }
     .cu-current-cand {
-      font-size: clamp(28px, 3.6vw, 48px);
+      font-size: clamp(20px, 2.2vw, 30px);
       font-weight: 800;
       color: var(--text);
       letter-spacing: 0.5px;
       line-height: 1.2;
     }
     .cu-current-votes {
-      font-size: clamp(24px, 3vw, 42px);
+      font-size: clamp(18px, 1.9vw, 26px);
       font-weight: 800;
       color: var(--text);
       margin-top: 6px;
@@ -1082,9 +1082,6 @@ class WebSocketDisplayServer {
     const meta = parseCuMeta(metaLines);
     const items = [];
     if (meta.serialNo) items.push({ label: 'Serial No', value: meta.serialNo });
-    if (meta.poll) items.push({ label: 'Poll', value: meta.poll });
-    if (meta.pst) items.push({ label: 'PST', value: meta.pst });
-    if (meta.pet) items.push({ label: 'PET', value: meta.pet });
     if (meta.candidates) items.push({ label: 'Candidates', value: meta.candidates });
     if (meta.totalPolled) items.push({ label: 'Polled', value: meta.totalPolled });
     meta.extras.forEach(ex => {
@@ -1182,13 +1179,9 @@ class WebSocketDisplayServer {
     }
 
     // While streaming before END: display ONLY the current candidate's data.
-    if (hasCurrent || (isCompleted === false && hasCandidates)) {
-      const candName = hasCurrent
-        ? currentCandidate.name
-        : voteKeys[voteKeys.length - 1];
-      const candVotes = hasCurrent
-        ? (currentCandidate.votes || 0)
-        : (votes[candName] || 0);
+    if (hasCurrent) {
+      const candName = currentCandidate.name;
+      const candVotes = currentCandidate.votes || 0;
 
       if (table) table.style.display = 'none';
       if (tableScroll) tableScroll.style.display = 'none';
