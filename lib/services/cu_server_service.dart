@@ -43,7 +43,11 @@ import 'display_server_service.dart';
 /// [cuLabel] : AppConfig label for the connection (e.g. 'CU1').
 /// [result]  : Parsed poll result containing SLNUM, votes, etc.
 typedef CuBatchDataCallback =
-    void Function(String cuLabel, CuPollResult result);
+    void Function(
+      String cuLabel,
+      CuPollResult result,
+      PollCommitResult commitResult,
+    );
 
 typedef CuCandidateLineCallback =
     void Function(String cuLabel, String candidateName, int votes);
@@ -281,28 +285,18 @@ class CuClientService {
       'totalPolled=${result.totalPolled}, candidates=${result.candidateVotes.length}',
     );
 
-    // Fast in-memory dedup check.
-    if (_seenDedupKeys.contains(result.dedupKey)) {
-      _log(
-        DisplayLogLevel.info,
-        '[STAGE 4: DB-DEDUP] Duplicate block from $cuLabel (SLNUM: ${result.slNum}) skipped by in-memory cache',
-      );
-      onBlockComplete?.call(cuLabel);
-      return;
-    }
-
     // Refresh CU connection record with the physical SLNUM.
     await _database.markCuConnected(cuLabel, slNum: result.slNum);
 
     try {
       _log(
         DisplayLogLevel.info,
-        '[STAGE 4: DB-COMMIT] Committing vote block for $cuLabel to SQLite database...',
+        '[STAGE 4: DB-COMMIT] Validating SLNUM=${result.slNum} for $cuLabel against SQLite database...',
         'SLNUM: ${result.slNum} | Total: ${result.totalPolled} votes across ${result.candidateVotes.length} candidates',
       );
 
-      // Commit the full block atomically to the database.
-      final isNew = await _database.processFullPollResult(
+      // Validate by SLNUM and commit/override atomically in the database.
+      final commitResult = await _database.processFullPollResult(
         cuLabel: cuLabel,
         slNum: result.slNum,
         dedupKey: result.dedupKey,
@@ -311,24 +305,22 @@ class CuClientService {
         receivedAt: DateTime.now(),
       );
 
-      if (isNew) {
-        _addToDedup(result.dedupKey);
+      _addToDedup(result.slNum);
+      if (commitResult.wasOverride) {
+        _log(
+          DisplayLogLevel.warning,
+          '[STAGE 4: DB-OVERRIDE] ↻ Serial ${result.slNum} was previously counted — overrode stored values and adjusted cumulative totals',
+        );
+      } else {
         _log(
           DisplayLogLevel.success,
-          '[STAGE 4: DB-COMMIT] ✓ Committed to SQLite: ${result.candidateVotes.length} candidates for $cuLabel (isNew: true)',
+          '[STAGE 4: DB-COMMIT] ✓ New CU serial ${result.slNum} committed to SQLite (${result.candidateVotes.length} candidates for $cuLabel)',
         );
-        // Notify coordinator — data is now in DB and in-memory update follows.
-        onData(cuLabel, result);
-        _stateController.add(null);
-      } else {
-        // DB dedup caught it (restart scenario).
-        _addToDedup(result.dedupKey);
-        _log(
-          DisplayLogLevel.info,
-          '[STAGE 4: DB-DEDUP] SQLite database deduplicated block for $cuLabel (SLNUM: ${result.slNum}) — skipping',
-        );
-        onBlockComplete?.call(cuLabel);
       }
+
+      // Notify coordinator — DB is updated and in-memory state + displays follow.
+      onData(cuLabel, result, commitResult);
+      _stateController.add(null);
     } catch (e) {
       _log(
         DisplayLogLevel.error,

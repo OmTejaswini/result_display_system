@@ -136,6 +136,15 @@ class AppDatabase extends _$AppDatabase {
       await customStatement('PRAGMA journal_mode=WAL');
       await customStatement('PRAGMA foreign_keys=ON');
       await customStatement('PRAGMA synchronous=NORMAL');
+      await customStatement(
+        'CREATE TABLE IF NOT EXISTS cu_serial_results ('
+        'sl_num TEXT PRIMARY KEY, '
+        'cu_id TEXT NOT NULL DEFAULT \'\', '
+        'total_polled INTEGER NOT NULL DEFAULT 0, '
+        'votes_json TEXT NOT NULL DEFAULT \'{}\', '
+        'updated_timestamp INTEGER NOT NULL DEFAULT 0'
+        ')',
+      );
     },
   );
 
@@ -145,16 +154,15 @@ class AppDatabase extends _$AppDatabase {
 
   // ── Core transaction: process a full POLLRESULT block ─────────────────────
 
-  /// Process a complete incoming POLLRESULT block atomically.
+  /// Process a complete incoming POLLRESULT block atomically, validating by
+  /// [slNum] (physical CU serial number).
   ///
-  /// - [cuLabel]        : UI label (e.g. 'CU1') matching AppConfig.cuIds.
-  /// - [slNum]          : Physical device serial number from SLNUM field.
-  /// - [dedupKey]       : Deterministic key for exact-once semantics.
-  /// - [candidateVotes] : { 'CAND-1': 0, 'CAND-2': 5, ... }
-  /// - [totalPolled]    : Total votes from TOTALPOLLED field.
-  ///
-  /// Returns true if newly processed, false if duplicate.
-  Future<bool> processFullPollResult({
+  /// - If [slNum] has NOT been received previously, its votes are added to
+  ///   `candidate_totals`.
+  /// - If [slNum] WAS already received in the past, its stored values are
+  ///   overridden with [candidateVotes] and `candidate_totals` is adjusted by
+  ///   `(newCount - oldCount)` for every candidate.
+  Future<PollCommitResult> processFullPollResult({
     required String cuLabel,
     required String slNum,
     required String dedupKey,
@@ -164,33 +172,66 @@ class AppDatabase extends _$AppDatabase {
   }) async {
     final now = receivedAt ?? DateTime.now();
     final nowMs = now.millisecondsSinceEpoch;
-    bool wasNew = false;
+    final auditId = '$dedupKey#${now.microsecondsSinceEpoch}';
+    var wasOverride = false;
+    var previousVotes = <String, int>{};
+    var updatedTotals = <String, int>{};
 
     await transaction(() async {
-      // 1. Explicit dedup check before insert so conflict detection does not
-      // rely on sqlite3_last_insert_rowid() from prior statements.
-      final existingLog = await (select(
-        messageLog,
-      )..where((t) => t.messageId.equals(dedupKey))).getSingleOrNull();
-      if (existingLog != null) return;
+      // 1. Check whether this serial number has previously been counted.
+      final existingSerialRows = await customSelect(
+        'SELECT votes_json FROM cu_serial_results WHERE sl_num = ?',
+        variables: [Variable.withString(slNum)],
+      ).get();
 
+      if (existingSerialRows.isNotEmpty) {
+        wasOverride = true;
+        final rawJson = existingSerialRows.first.read<String>('votes_json');
+        final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
+        previousVotes = {
+          for (final e in decoded.entries) e.key: (e.value as num).toInt(),
+        };
+      }
+
+      // Override or insert the per-serial-number snapshot.
       await customInsert(
-        'INSERT OR IGNORE INTO message_log '
-        '(message_id, cu_id, message_type, payload, status, received_timestamp) '
-        'VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO cu_serial_results '
+        '(sl_num, cu_id, total_polled, votes_json, updated_timestamp) '
+        'VALUES (?, ?, ?, ?, ?) '
+        'ON CONFLICT(sl_num) DO UPDATE SET '
+        'cu_id = excluded.cu_id, '
+        'total_polled = excluded.total_polled, '
+        'votes_json = excluded.votes_json, '
+        'updated_timestamp = excluded.updated_timestamp',
         variables: [
-          Variable.withString(dedupKey),
+          Variable.withString(slNum),
           Variable.withString(cuLabel),
-          Variable.withString('POLL_RESULT'),
+          Variable.withInt(totalPolled),
+          Variable.withString(jsonEncode(candidateVotes)),
+          Variable.withInt(nowMs),
+        ],
+      );
+
+      // Audit every processed block in message_log.
+      await customInsert(
+        'INSERT OR REPLACE INTO message_log '
+        '(message_id, cu_id, message_type, payload, status, received_timestamp, processed_timestamp) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?)',
+        variables: [
+          Variable.withString(auditId),
+          Variable.withString(cuLabel),
+          Variable.withString(wasOverride ? 'POLL_OVERRIDE' : 'POLL_RESULT'),
           Variable.withString(
             jsonEncode({
               'slnum': slNum,
               'total_polled': totalPolled,
               'cu_label': cuLabel,
+              'override': wasOverride,
               'votes': candidateVotes,
             }),
           ),
-          Variable.withString('pending'),
+          Variable.withString('processed'),
+          Variable.withInt(nowMs),
           Variable.withInt(nowMs),
         ],
       );
@@ -213,8 +254,8 @@ class AppDatabase extends _$AppDatabase {
         ],
       );
 
-      // 3. Reset this CU's current-round counts to 0 before writing the new
-      // round, then add this round's votes into cumulative candidate_totals.
+      // 3. Reset this CU port's current-round counts to 0 before writing the
+      // incoming round's candidate counts.
       await customUpdate(
         'UPDATE cu_candidate_counts SET vote_count = 0, updated_timestamp = ? '
         'WHERE cu_id = ?',
@@ -229,7 +270,6 @@ class AppDatabase extends _$AppDatabase {
         final candName = entry.key;
         final voteCount = entry.value;
 
-        // Upsert cu_candidate_counts (current-round count per CU+candidate).
         await customInsert(
           'INSERT INTO cu_candidate_counts '
           '(cu_id, candidate_name, vote_count, updated_timestamp) '
@@ -244,25 +284,37 @@ class AppDatabase extends _$AppDatabase {
             Variable.withInt(nowMs),
           ],
         );
-
-        // Add new round's vote count to candidate_totals, retaining previous rounds.
-        await customInsert(
-          'INSERT INTO candidate_totals '
-          '(candidate_name, total_votes, updated_timestamp) '
-          'VALUES (?, ?, ?) '
-          'ON CONFLICT(candidate_name) DO UPDATE SET '
-          'total_votes = MAX(0, total_votes + ?), '
-          'updated_timestamp = excluded.updated_timestamp',
-          variables: [
-            Variable.withString(candName),
-            Variable.withInt(voteCount.clamp(0, 999999999)),
-            Variable.withInt(nowMs),
-            Variable.withInt(voteCount),
-          ],
-        );
       }
 
-      // 4. Update control_units total_candidates count.
+      // 4. Adjust candidate_totals by (newCount - oldCount) for this serial.
+      final allCandidates = <String>{
+        ...previousVotes.keys,
+        ...candidateVotes.keys,
+      };
+      for (final candName in allCandidates) {
+        final oldCount = previousVotes[candName] ?? 0;
+        final newCount = candidateVotes[candName] ?? 0;
+        final delta = newCount - oldCount;
+
+        if (candidateVotes.containsKey(candName) || delta != 0) {
+          await customInsert(
+            'INSERT INTO candidate_totals '
+            '(candidate_name, total_votes, updated_timestamp) '
+            'VALUES (?, ?, ?) '
+            'ON CONFLICT(candidate_name) DO UPDATE SET '
+            'total_votes = MAX(0, total_votes + ?), '
+            'updated_timestamp = excluded.updated_timestamp',
+            variables: [
+              Variable.withString(candName),
+              Variable.withInt(newCount.clamp(0, 999999999)),
+              Variable.withInt(nowMs),
+              Variable.withInt(delta),
+            ],
+          );
+        }
+      }
+
+      // 5. Update control_units total_candidates count.
       await customUpdate(
         'UPDATE control_units SET total_candidates = ? WHERE cu_id = ?',
         variables: [
@@ -272,22 +324,18 @@ class AppDatabase extends _$AppDatabase {
         updates: {controlUnits},
       );
 
-      // 5. Mark message as processed.
-      await customUpdate(
-        'UPDATE message_log SET status = ?, processed_timestamp = ? '
-        'WHERE message_id = ?',
-        variables: [
-          Variable.withString('processed'),
-          Variable.withInt(nowMs),
-          Variable.withString(dedupKey),
-        ],
-        updates: {messageLog},
-      );
-
-      wasNew = true;
+      // 6. Read authoritative cumulative totals after adjustment.
+      final totalRows = await select(candidateTotals).get();
+      updatedTotals = {
+        for (final r in totalRows) r.candidateName: r.totalVotes,
+      };
     });
 
-    return wasNew;
+    return PollCommitResult(
+      wasOverride: wasOverride,
+      previousVotes: Map.unmodifiable(previousVotes),
+      updatedTotals: Map.unmodifiable(updatedTotals),
+    );
   }
 
   // ── CU connection status ───────────────────────────────────────────────────
@@ -387,6 +435,26 @@ class AppDatabase extends _$AppDatabase {
     return select(controlUnits).watch();
   }
 
+  // ── Query: per-serial-number stored votes ────────────────────────────────
+
+  /// Returns all previously counted serial numbers and their stored vote maps:
+  /// `{ slNum: { candidateName: voteCount } }`.
+  Future<Map<String, Map<String, int>>> getAllSerialVotes() async {
+    final rows = await customSelect(
+      'SELECT sl_num, votes_json FROM cu_serial_results',
+    ).get();
+    final result = <String, Map<String, int>>{};
+    for (final row in rows) {
+      final slNum = row.read<String>('sl_num');
+      final rawJson = row.read<String>('votes_json');
+      final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
+      result[slNum] = {
+        for (final e in decoded.entries) e.key: (e.value as num).toInt(),
+      };
+    }
+    return result;
+  }
+
   // ── Hard reset ────────────────────────────────────────────────────────────
 
   Future<void> hardReset() async {
@@ -396,6 +464,7 @@ class AppDatabase extends _$AppDatabase {
       await delete(messageLog).go();
       await delete(controlUnits).go();
       await delete(appState).go();
+      await customStatement('DELETE FROM cu_serial_results');
     });
   }
 
@@ -427,6 +496,18 @@ LazyDatabase _openConnection() {
 }
 
 // ── Export helper ─────────────────────────────────────────────────────────────
+
+class PollCommitResult {
+  final bool wasOverride;
+  final Map<String, int> previousVotes;
+  final Map<String, int> updatedTotals;
+
+  const PollCommitResult({
+    required this.wasOverride,
+    required this.previousVotes,
+    required this.updatedTotals,
+  });
+}
 
 class ExportRow {
   final String cuId;

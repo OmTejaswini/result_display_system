@@ -229,23 +229,25 @@ END,None
           final r1Cu1 = CuMessageParser.parse(r1Cu1Block)!;
           final r1Cu2 = CuMessageParser.parse(r1Cu2Block)!;
 
-          await db.processFullPollResult(
+          final r1Cu1Commit = await db.processFullPollResult(
             cuLabel: 'CU1',
             slNum: r1Cu1.slNum,
             dedupKey: r1Cu1.dedupKey,
             candidateVotes: r1Cu1.candidateVotes,
             totalPolled: r1Cu1.totalPolled,
           );
-          await coordinator.handleCuDataForTest('CU1', r1Cu1);
+          expect(r1Cu1Commit.wasOverride, isFalse);
+          await coordinator.handleCuDataForTest('CU1', r1Cu1, r1Cu1Commit);
 
-          await db.processFullPollResult(
+          final r1Cu2Commit = await db.processFullPollResult(
             cuLabel: 'CU2',
             slNum: r1Cu2.slNum,
             dedupKey: r1Cu2.dedupKey,
             candidateVotes: r1Cu2.candidateVotes,
             totalPolled: r1Cu2.totalPolled,
           );
-          await coordinator.handleCuDataForTest('CU2', r1Cu2);
+          expect(r1Cu2Commit.wasOverride, isFalse);
+          await coordinator.handleCuDataForTest('CU2', r1Cu2, r1Cu2Commit);
 
           expect(coordinator.candidateTotals, {'CAND-1': 19, 'CAND-2': 21});
           expect(coordinator.cuCounts['CU1'], {'CAND-1': 12, 'CAND-2': 8});
@@ -281,14 +283,15 @@ CAND-2,VOTES-2
 END,None
 ''';
           final r2Cu1 = CuMessageParser.parse(r2Cu1Block)!;
-          await db.processFullPollResult(
+          final r2Cu1Commit = await db.processFullPollResult(
             cuLabel: 'CU1',
             slNum: r2Cu1.slNum,
             dedupKey: r2Cu1.dedupKey,
             candidateVotes: r2Cu1.candidateVotes,
             totalPolled: r2Cu1.totalPolled,
           );
-          await coordinator.handleCuDataForTest('CU1', r2Cu1);
+          expect(r2Cu1Commit.wasOverride, isFalse);
+          await coordinator.handleCuDataForTest('CU1', r2Cu1, r2Cu1Commit);
 
           expect(coordinator.cuCounts['CU1'], {'CAND-1': 5, 'CAND-2': 2});
           expect(coordinator.candidateTotals, {'CAND-1': 24, 'CAND-2': 23});
@@ -312,6 +315,79 @@ END,None
           expect(restartedCoordinator.cuCompleted['CU1'], isTrue);
           expect(restartedCoordinator.cuCompleted['CU2'], isTrue);
           expect(restartedCoordinator.cuMeta['CU1'], ['SLNUM,BCUEI421']);
+
+          // Now re-send previously counted serial BCUEI411 (was 12, 8) with:
+          // (a) identical counts -> override is a no-op on totals (24, 23).
+          final sameRepeatCommit = await db.processFullPollResult(
+            cuLabel: 'CU1',
+            slNum: r1Cu1.slNum,
+            dedupKey: r1Cu1.dedupKey,
+            candidateVotes: r1Cu1.candidateVotes,
+            totalPolled: r1Cu1.totalPolled,
+          );
+          expect(sameRepeatCommit.wasOverride, isTrue);
+          expect(sameRepeatCommit.updatedTotals, {'CAND-1': 24, 'CAND-2': 23});
+          await restartedCoordinator.handleCuDataForTest(
+            'CU1',
+            r1Cu1,
+            sameRepeatCommit,
+          );
+          expect(restartedCoordinator.candidateTotals, {
+            'CAND-1': 24,
+            'CAND-2': 23,
+          });
+
+          // (b) updated counts for BCUEI411 (15, 6 instead of 12, 8) ->
+          // streams delta (+3, -2), overrides stored serial values, and adjusts
+          // totals to (27, 21) in both memory and DB.
+          restartedCoordinator.handleMetaLineForTest(
+            'CU1',
+            'POLLRESULT,PDT27-07-2S',
+          );
+          restartedCoordinator.handleMetaLineForTest('CU1', 'SLNUM,BCUEI411');
+          restartedCoordinator.handleCandidateLineForTest('CU1', 'CAND-1', 15);
+          expect(restartedCoordinator.candidateTotals['CAND-1'], 27);
+
+          const updatedBc411Block = '''
+POLLRESULT,PDT27-07-2S
+PST11-17-15,PET11-17-40
+SLNUM,BCUEI411
+CANDIDATES,2
+TOTALPOLLED,VOTES-21
+CAND-1,VOTES-15
+CAND-2,VOTES-6
+END,None
+''';
+          final updatedBc411 = CuMessageParser.parse(updatedBc411Block)!;
+          final overrideCommit = await db.processFullPollResult(
+            cuLabel: 'CU1',
+            slNum: updatedBc411.slNum,
+            dedupKey: updatedBc411.dedupKey,
+            candidateVotes: updatedBc411.candidateVotes,
+            totalPolled: updatedBc411.totalPolled,
+          );
+          expect(overrideCommit.wasOverride, isTrue);
+          expect(overrideCommit.previousVotes, {'CAND-1': 12, 'CAND-2': 8});
+          expect(overrideCommit.updatedTotals, {'CAND-1': 27, 'CAND-2': 21});
+          await restartedCoordinator.handleCuDataForTest(
+            'CU1',
+            updatedBc411,
+            overrideCommit,
+          );
+
+          expect(restartedCoordinator.candidateTotals, {
+            'CAND-1': 27,
+            'CAND-2': 21,
+          });
+          expect(restartedCoordinator.cuCounts['CU1'], {
+            'CAND-1': 15,
+            'CAND-2': 6,
+          });
+          expect(await db.getCandidateTotals(), {'CAND-1': 27, 'CAND-2': 21});
+          expect((await db.getAllSerialVotes())['BCUEI411'], {
+            'CAND-1': 15,
+            'CAND-2': 6,
+          });
         } finally {
           await db.close();
         }

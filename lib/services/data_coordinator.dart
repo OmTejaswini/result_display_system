@@ -49,6 +49,10 @@ class DataCoordinator {
       {}; // cuLabel → true once END is received for current round
   final Map<String, int> committedTotals =
       {}; // candName → DB-committed cumulative total across completed rounds
+  final Map<String, Map<String, int>> serialVotes =
+      {}; // slNum → {candName → last committed votes for that CU serial}
+  final Map<String, String> cuStreamingSerial =
+      {}; // cuLabel → slNum currently being streamed (before END)
   final Map<String, Map<String, int>> cuStreamingVotes =
       {}; // cuLabel → {candName → count} for an active round before END
   final Map<String, int> candidateTotals =
@@ -122,10 +126,15 @@ class DataCoordinator {
     try {
       final allCounts = await database.getAllCuCounts();
       final totals = await database.getCandidateTotals();
+      final allSerialVotes = await database.getAllSerialVotes();
       final cus = await database.getAllControlUnits();
 
       cuCounts.clear();
       cuStreamingVotes.clear();
+      cuStreamingSerial.clear();
+      serialVotes
+        ..clear()
+        ..addAll(allSerialVotes);
       for (final id in AppConfig.cuIds) {
         cuCounts[id] = Map<String, int>.from(allCounts[id] ?? {});
         cuCompleted[id] = cuCounts[id]!.isNotEmpty;
@@ -189,6 +198,7 @@ class DataCoordinator {
         for (final cand in candidateNames) cand: 0,
       };
       cuStreamingVotes[cuLabel] = {};
+      cuStreamingSerial.remove(cuLabel);
       cuCurrentCandidate.remove(cuLabel);
       cuCompleted[cuLabel] = false;
       _recomputeTotals();
@@ -199,6 +209,13 @@ class DataCoordinator {
       }
     } else {
       list.add(line);
+      if (line.startsWith('SLNUM,')) {
+        final slNum = line.substring('SLNUM,'.length).trim();
+        if (slNum.isNotEmpty) {
+          cuStreamingSerial[cuLabel] = slNum;
+          _recomputeTotals();
+        }
+      }
     }
     _pushDisplayUpdate();
   }
@@ -207,10 +224,16 @@ class DataCoordinator {
     candidateTotals.clear();
     for (final cand in candidateNames) {
       var total = committedTotals[cand] ?? 0;
-      for (final streaming in cuStreamingVotes.values) {
-        total += streaming[cand] ?? 0;
+      for (final entry in cuStreamingVotes.entries) {
+        final cuLabel = entry.key;
+        final streaming = entry.value;
+        if (!streaming.containsKey(cand)) continue;
+        final slNum = cuStreamingSerial[cuLabel];
+        final oldForSerial =
+            (slNum != null) ? (serialVotes[slNum]?[cand] ?? 0) : 0;
+        total += (streaming[cand] ?? 0) - oldForSerial;
       }
-      candidateTotals[cand] = total;
+      candidateTotals[cand] = total < 0 ? 0 : total;
     }
   }
 
@@ -245,13 +268,21 @@ class DataCoordinator {
 
   // -- CU batch data callback (called from CuClientService) --------------------
 
-  /// Called once per complete POLLRESULT block after it has been committed
-  /// to the database. Updates in-memory state and notifies UI + displays.
-  Future<void> _onCuData(String cuLabel, CuPollResult result) async {
+  /// Called once per complete POLLRESULT block after it has been validated
+  /// and committed/overridden in the database. Updates in-memory state and
+  /// notifies UI + displays.
+  Future<void> _onCuData(
+    String cuLabel,
+    CuPollResult result, [
+    PollCommitResult? commitResult,
+  ]) async {
     // Reset this CU's round map to 0 for known candidates, then apply new votes.
     final updatedCuMap = <String, int>{
       for (final cand in candidateNames) cand: 0,
     };
+
+    final previousForSerial =
+        commitResult?.previousVotes ?? serialVotes[result.slNum] ?? const {};
 
     var addedCandidate = false;
     for (final entry in result.candidateVotes.entries) {
@@ -259,7 +290,6 @@ class DataCoordinator {
       final count = entry.value;
 
       updatedCuMap[candName] = count;
-      committedTotals[candName] = (committedTotals[candName] ?? 0) + count;
 
       // Track candidate in ordered list if newly seen.
       if (!candidateNames.contains(candName)) {
@@ -269,6 +299,31 @@ class DataCoordinator {
     }
     cuCounts[cuLabel] = updatedCuMap;
     cuStreamingVotes.remove(cuLabel);
+    cuStreamingSerial.remove(cuLabel);
+    serialVotes[result.slNum] = Map<String, int>.from(result.candidateVotes);
+
+    if (commitResult != null) {
+      committedTotals
+        ..clear()
+        ..addAll(commitResult.updatedTotals);
+      for (final candName in commitResult.updatedTotals.keys) {
+        if (!candidateNames.contains(candName)) {
+          candidateNames.add(candName);
+          addedCandidate = true;
+        }
+      }
+    } else {
+      final allCands = <String>{
+        ...previousForSerial.keys,
+        ...result.candidateVotes.keys,
+      };
+      for (final candName in allCands) {
+        final oldCount = previousForSerial[candName] ?? 0;
+        final newCount = result.candidateVotes[candName] ?? 0;
+        final next = (committedTotals[candName] ?? 0) + (newCount - oldCount);
+        committedTotals[candName] = next < 0 ? 0 : next;
+      }
+    }
 
     if (addedCandidate) {
       candidateNames.sort(_compareCandidateNames);
@@ -277,10 +332,14 @@ class DataCoordinator {
     _recomputeTotals();
 
     final grandTotal = candidateTotals.values.fold<int>(0, (a, b) => a + b);
+    final actionTag = (commitResult?.wasOverride ?? false)
+        ? 'override'
+        : 'new';
     _log(
       DisplayLogLevel.data,
-      '[STAGE 5: AGGREGATE] $cuLabel block processed: +${result.totalPolled} votes polled. '
-      'Recalculated Grand Total: $grandTotal votes (${candidateNames.length} candidates)',
+      '[STAGE 5: AGGREGATE] $cuLabel block processed ($actionTag, SLNUM=${result.slNum}): '
+      '${result.totalPolled} votes polled. Recalculated Grand Total: $grandTotal votes '
+      '(${candidateNames.length} candidates)',
     );
 
     cuCompleted[cuLabel] = true;
@@ -302,11 +361,10 @@ class DataCoordinator {
     }
   }
 
-  /// Called when END arrives for a duplicate block so the CU panel transitions
-  /// from single-candidate streaming view to the full results table without
-  /// double-counting into committedTotals.
+  /// Called when END arrives without a commit so streaming state is cleared.
   void _onBlockComplete(String cuLabel) {
     cuStreamingVotes.remove(cuLabel);
+    cuStreamingSerial.remove(cuLabel);
     _recomputeTotals();
     cuCompleted[cuLabel] = true;
     cuCurrentCandidate.remove(cuLabel);
@@ -403,6 +461,8 @@ class DataCoordinator {
     cuCurrentCandidate.clear();
     cuCompleted.clear();
     committedTotals.clear();
+    serialVotes.clear();
+    cuStreamingSerial.clear();
     cuStreamingVotes.clear();
     candidateTotals.clear();
     candidateNames.clear();
@@ -458,8 +518,12 @@ class DataCoordinator {
       _onCandidateLine(cuLabel, candName, count);
 
   @visibleForTesting
-  Future<void> handleCuDataForTest(String cuLabel, CuPollResult result) =>
-      _onCuData(cuLabel, result);
+  Future<void> handleCuDataForTest(
+    String cuLabel,
+    CuPollResult result, [
+    PollCommitResult? commitResult,
+  ]) =>
+      _onCuData(cuLabel, result, commitResult);
 
   @visibleForTesting
   void handleBlockCompleteForTest(String cuLabel) => _onBlockComplete(cuLabel);
