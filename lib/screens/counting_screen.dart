@@ -501,8 +501,8 @@ class _CountingScreenState extends State<CountingScreen>
           // Log toggle button.
           Tooltip(
             message: _logPanelExpanded
-                ? 'Hide Display Logs'
-                : 'Show Display Logs',
+                ? 'Hide System Event & Transmission Logs'
+                : 'Show System Event & Transmission Logs',
             child: _buildIconButton(
               _logPanelExpanded
                   ? Icons.terminal_rounded
@@ -1409,7 +1409,7 @@ class _CountingScreenState extends State<CountingScreen>
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    'Display Transmission Log',
+                    'System Event & Transmission Log (CU → DB → Displays)',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,

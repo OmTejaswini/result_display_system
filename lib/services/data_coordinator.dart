@@ -35,10 +35,13 @@ class DataCoordinator {
 
   // In-memory state — mirrors the database for fast UI reads.
   // Keys are AppConfig.cuIds labels (e.g. 'CU1') for UI grouping.
-  final Map<String, Map<String, int>> cuCounts = {};   // cuLabel → {candName → count}
-  final Map<String, int> candidateTotals = {};          // candName → total across all CUs
-  final Map<String, bool> cuConnected = {};             // cuLabel → connected?
-  final List<String> candidateNames = [];               // ordered list of all known candidates
+  final Map<String, Map<String, int>> cuCounts =
+      {}; // cuLabel → {candName → count}
+  final Map<String, int> candidateTotals =
+      {}; // candName → total across all CUs
+  final Map<String, bool> cuConnected = {}; // cuLabel → connected?
+  final List<String> candidateNames =
+      []; // ordered list of all known candidates
 
   // Broadcast stream — UI rebuilds on every event.
   final _updateController = StreamController<DataUpdate>.broadcast();
@@ -47,12 +50,13 @@ class DataCoordinator {
   bool _started = false;
 
   DataCoordinator({required this.database}) {
+    _displayClient = DisplayClientService();
     _cuClient = CuClientService(
       database: database,
       onData: _onCuData,
       onStatus: _onCuStatus,
+      onLog: _displayClient.log,
     );
-    _displayClient = DisplayClientService();
 
     // Initialise connectivity state for all configured CU labels.
     for (final id in AppConfig.cuIds) {
@@ -66,6 +70,12 @@ class DataCoordinator {
   Future<void> start() async {
     if (_started) return;
     _started = true;
+
+    _displayClient.log(
+      DisplayLogLevel.info,
+      '[STAGE 1: SYSTEM-START] Election Monitoring System initializing...',
+      'CUs: ${AppConfig.cuIds.join(", ")} | Target Displays: ${AppConfig.displayIps.length}',
+    );
 
     // Load persisted state from DB so data survives app restarts.
     await _loadPersistedState();
@@ -119,7 +129,17 @@ class DataCoordinator {
           cuConnected[cu.cuId] = false;
         }
       }
+
+      final grandTotal = candidateTotals.values.fold<int>(0, (a, b) => a + b);
+      _displayClient.log(
+        DisplayLogLevel.info,
+        '[STAGE 1: DB-LOAD] Read persisted SQLite state: ${candidateNames.length} candidates, Grand Total: $grandTotal votes across ${cus.length} registered CUs',
+      );
     } catch (e) {
+      _displayClient.log(
+        DisplayLogLevel.error,
+        '[STAGE 1: DB-LOAD] ✗ Failed to load persisted state from SQLite: $e',
+      );
       debugPrint('[Coordinator] Failed to load persisted state: $e');
     }
   }
@@ -153,6 +173,12 @@ class DataCoordinator {
       );
       candidateTotals[candName] = newTotal;
     }
+
+    final grandTotal = candidateTotals.values.fold<int>(0, (a, b) => a + b);
+    _displayClient.log(
+      DisplayLogLevel.data,
+      '[STAGE 5: AGGREGATE] $cuLabel block processed: +${result.totalPolled} votes polled. Recalculated Grand Total: $grandTotal votes (${candidateNames.length} candidates)',
+    );
 
     // Push full data snapshot to all connected displays.
     // Using a full snapshot (not partial) ensures displays that reconnect
@@ -215,6 +241,11 @@ class DataCoordinator {
   // -- Hard reset ---------------------------------------------------------------
 
   Future<void> hardReset() async {
+    _displayClient.log(
+      DisplayLogLevel.warning,
+      '[STAGE 5: HARD-RESET] Initiating full system hard reset — clearing DB and in-memory cache...',
+    );
+
     await database.hardReset();
 
     cuCounts.clear();
@@ -224,6 +255,11 @@ class DataCoordinator {
       cuCounts[id] = {};
       cuConnected[id] = false;
     }
+
+    _displayClient.log(
+      DisplayLogLevel.success,
+      '[STAGE 5: HARD-RESET] ✓ Hard reset complete. Pushing zeroed snapshot to external displays.',
+    );
 
     _displayClient.pushFullSnapshot(
       cuCounts: cuCounts,

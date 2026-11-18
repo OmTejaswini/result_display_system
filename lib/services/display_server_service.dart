@@ -135,9 +135,15 @@ class DisplayClientService {
   void _connectToDisplay(int idx, String ip) {
     if (!_running) return;
 
+    final displayNum = idx + 1;
+    final assignedCus = idx == 0
+        ? AppConfig.display1CUs
+        : AppConfig.display2CUs;
+
     _log(
       DisplayLogLevel.info,
-      '[Master→Display${idx + 1}] Connecting to $ip:${AppConfig.displayListenPort}...',
+      '[STAGE 6: DISPLAY-CONNECT] Connecting outbound to Display $displayNum @ $ip:${AppConfig.displayListenPort}...',
+      'Assigned CUs for this screen: ${assignedCus.join(" & ")}',
     );
 
     Socket.connect(
@@ -152,8 +158,8 @@ class DisplayClientService {
           }
           _log(
             DisplayLogLevel.success,
-            '[Master→Display${idx + 1}] ✓ Connected to $ip:${AppConfig.displayListenPort}',
-            'Sending START_DISPLAY trigger + current snapshot',
+            '[STAGE 6: DISPLAY-CONNECT] ✓ Connected to Display $displayNum @ $ip:${AppConfig.displayListenPort}',
+            'Display session initiated. Sending START_DISPLAY trigger + current snapshot.',
           );
           _sockets[idx] = socket;
           _stateController.add(null);
@@ -168,14 +174,14 @@ class DisplayClientService {
             onError: (e) {
               _log(
                 DisplayLogLevel.error,
-                '[Master→Display${idx + 1}] Socket error: $e',
+                '[STAGE 6: DISPLAY-SOCKET] Display $displayNum socket error ($ip): $e',
               );
               _handleDisconnect(idx, socket, ip);
             },
             onDone: () {
               _log(
                 DisplayLogLevel.warning,
-                '[Master→Display${idx + 1}] Disconnected from $ip',
+                '[STAGE 6: DISPLAY-SOCKET] Display $displayNum disconnected from $ip',
               );
               _handleDisconnect(idx, socket, ip);
             },
@@ -184,9 +190,9 @@ class DisplayClientService {
         })
         .catchError((e) {
           _log(
-            DisplayLogLevel.error,
-            '[Master→Display${idx + 1}] Failed to connect to $ip: $e',
-            'Will retry in ${AppConfig.reconnectDelayMs}ms',
+            DisplayLogLevel.warning,
+            '[STAGE 6: DISPLAY-CONNECT] ⚠ Cannot connect to Display $displayNum @ $ip:${AppConfig.displayListenPort}',
+            'Waiting for Display $displayNum to become available. Will retry in ${AppConfig.reconnectDelayMs}ms...',
           );
           _scheduleReconnect(idx, ip);
         });
@@ -195,16 +201,17 @@ class DisplayClientService {
   // -- Send trigger message to a display ----------------------------------------
 
   void _sendTrigger(Socket socket, int idx) {
+    final displayNum = idx + 1;
     try {
       socket.write('${AppConfig.displayTriggerMessage}\n');
       _log(
         DisplayLogLevel.info,
-        '[Master→Display${idx + 1}] → Sent trigger "${AppConfig.displayTriggerMessage}"',
+        '[STAGE 6: DISPLAY-TRIGGER] → Sent trigger "${AppConfig.displayTriggerMessage}" to Display $displayNum',
       );
     } catch (e) {
       _log(
         DisplayLogLevel.error,
-        '[Master→Display${idx + 1}] Failed to send trigger: $e',
+        '[STAGE 6: DISPLAY-TRIGGER] ✗ Failed to send trigger to Display $displayNum: $e',
       );
     }
   }
@@ -212,6 +219,7 @@ class DisplayClientService {
   // -- Disconnect handler -------------------------------------------------------
 
   void _handleDisconnect(int idx, Socket socket, String ip) {
+    final displayNum = idx + 1;
     if (_sockets[idx] == socket) {
       _sockets.remove(idx);
       _stateController.add(null);
@@ -222,7 +230,7 @@ class DisplayClientService {
 
     _log(
       DisplayLogLevel.warning,
-      '[Master→Display${idx + 1}] Scheduling reconnect in ${AppConfig.reconnectDelayMs}ms...',
+      '[STAGE 6: DISPLAY-DISCONNECT] Display $displayNum disconnected ($ip). Retrying in ${AppConfig.reconnectDelayMs}ms...',
     );
 
     // Schedule reconnect — CU data continues flowing regardless.
@@ -246,6 +254,10 @@ class DisplayClientService {
   // -- Push snapshot to one display ---------------------------------------------
 
   void _sendSnapshot(Socket socket, int idx) {
+    final displayNum = idx + 1;
+    final displayIp = AppConfig.displayIps.length > idx
+        ? AppConfig.displayIps[idx]
+        : 'unknown';
     try {
       final payload = jsonEncode({
         'type': 'SNAPSHOT',
@@ -255,24 +267,28 @@ class DisplayClientService {
         'candidate_names': _candidateNames,
         'ts': DateTime.now().millisecondsSinceEpoch,
       });
-      socket.write(payload + '\n');
+      final bytes = utf8.encode(payload + '\n');
+      socket.add(bytes);
+      socket.flush();
 
       _pushCount[idx] = (_pushCount[idx] ?? 0) + 1;
 
-      // Count totals for log message.
       final grandTotal = _totals.values.fold<int>(0, (a, b) => a + b);
-      final candidateCount = _totals.length;
+      final candidateCount = _candidateNames.length;
+      final assignedCus = idx == 0
+          ? AppConfig.display1CUs
+          : AppConfig.display2CUs;
 
       _log(
         DisplayLogLevel.data,
-        '[Master→Display${idx + 1}] → SNAPSHOT #${_pushCount[idx]} sent '
-            '($candidateCount candidates, Grand Total: $grandTotal)',
-        'Payload size: ${payload.length} bytes',
+        '[STAGE 6: DISPLAY-PUSH] → Display $displayNum ($displayIp) SNAPSHOT #${_pushCount[idx]} sent successfully '
+            '($candidateCount cands, Grand Total: $grandTotal, Assigned: ${assignedCus.join("+")})',
+        'Payload size: ${bytes.length} bytes | Network socket flushed to Display $displayNum',
       );
     } catch (e) {
       _log(
         DisplayLogLevel.error,
-        '[Master→Display${idx + 1}] Failed to send snapshot: $e',
+        '[STAGE 6: DISPLAY-PUSH] ✗ Failed to send snapshot to Display $displayNum ($displayIp): $e',
       );
     }
   }
@@ -302,15 +318,17 @@ class DisplayClientService {
 
     if (_sockets.isEmpty) {
       _log(
-        DisplayLogLevel.info,
-        '[Master→Displays] Data updated — no displays connected, snapshot cached for reconnect',
+        DisplayLogLevel.warning,
+        '[STAGE 6: DISPLAY-DISPATCH] Master updated with ${_candidateNames.length} candidates, '
+            'but 0 external displays are connected.',
+        'Snapshot cached in memory. Will immediately push upon display connection.',
       );
       return;
     }
 
     _log(
       DisplayLogLevel.info,
-      '[Master→Displays] Pushing snapshot to ${_sockets.length} connected display(s)...',
+      '[STAGE 6: DISPLAY-DISPATCH] Dispatching snapshot update to ${_sockets.length}/2 connected display(s)...',
     );
 
     final deadSockets = <int>[];
@@ -320,7 +338,7 @@ class DisplayClientService {
       } catch (e) {
         _log(
           DisplayLogLevel.error,
-          '[Master→Display${entry.key + 1}] Push failed — marking for reconnect: $e',
+          '[STAGE 6: DISPLAY-PUSH] Push to Display ${entry.key + 1} failed — marking for reconnect: $e',
         );
         deadSockets.add(entry.key);
       }
@@ -347,7 +365,7 @@ class DisplayClientService {
 
     _log(
       connected ? DisplayLogLevel.success : DisplayLogLevel.warning,
-      '[Master→Displays] → CU_STATUS: $cuId is now ${connected ? "CONNECTED" : "DISCONNECTED"}',
+      '[STAGE 6: CU-STATUS] → Broadcasted CU_STATUS: $cuId is now ${connected ? "CONNECTED" : "OFFLINE"} to all displays',
     );
 
     final deadSockets = <int>[];
@@ -361,6 +379,10 @@ class DisplayClientService {
     for (final k in deadSockets) {
       _sockets.remove(k);
     }
+  }
+
+  void log(DisplayLogLevel level, String message, [String? detail]) {
+    _log(level, message, detail);
   }
 
   // ── Logging ──────────────────────────────────────────────────────────────────

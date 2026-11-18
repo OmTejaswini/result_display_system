@@ -648,23 +648,27 @@ class DisplayWindow:
         self.packet_count += 1
         self.update_time_lbl.config(text=f"Last sync: {now_str}")
 
-        # Add to raw log
-        self.log_list.insert(tk.END, f"[{now_str}] {message[:120]}...")
-        self.log_list.yview_moveto(1)
-
         # Trigger message
         if message == "START_DISPLAY":
+            print(f"[{self.display_name}] [STAGE 6: TRIGGER] ← Received START_DISPLAY trigger from Master at {now_str}")
+            self.log_list.insert(tk.END, f"[{now_str}] [STAGE 6: TRIGGER] START_DISPLAY received from Master")
+            self.log_list.yview_moveto(1)
             self.status_msg_lbl.config(
-                text=f"● Display session started by Master at {now_str}. Waiting for poll data.",
+                text=f"● [STAGE 6: ACTIVE] Display session started by Master at {now_str}. Waiting for poll data.",
                 fg=self.C_BLUE,
             )
             return
+
+        # Add to raw log
+        self.log_list.insert(tk.END, f"[{now_str}] [STAGE 7: RECV] {len(message)} chars: {message[:90]}...")
+        self.log_list.yview_moveto(1)
 
         # JSON payload
         try:
             decoded = json.loads(message)
         except json.JSONDecodeError:
-            self.status_msg_lbl.config(text=f"Non-JSON message: {message[:60]}", fg=self.C_WARNING)
+            print(f"[{self.display_name}] [STAGE 7: PARSE-ERROR] ✗ Non-JSON payload: {message[:80]}")
+            self.status_msg_lbl.config(text=f"[PARSE-ERROR] Non-JSON payload: {message[:60]}", fg=self.C_WARNING)
             return
 
         msg_type = decoded.get("type")
@@ -674,6 +678,7 @@ class DisplayWindow:
         elif msg_type == "CU_STATUS":
             self._process_cu_status(decoded)
         else:
+            print(f"[{self.display_name}] [STAGE 7: UNKNOWN] Received type: {msg_type} at {now_str}")
             self.status_msg_lbl.config(text=f"Received {msg_type or 'JSON'} at {now_str}")
 
     def _process_snapshot(self, decoded):
@@ -700,19 +705,33 @@ class DisplayWindow:
                 all_cands.update(counts.keys())
             cand_names = sorted(list(all_cands), key=natural_sort_key)
 
+        grand = sum(self.totals.values()) if self.totals else 0
+        c1_name, c2_name = self.assigned_cus[0], self.assigned_cus[1]
+        c1_tot = sum(self.cu_counts.get(c1_name, {}).values())
+        c2_tot = sum(self.cu_counts.get(c2_name, {}).values())
+
         if not cand_names:
             # No candidates in snapshot yet — keep default CAND-1..16
             self._populate_default_candidates()
+            print(
+                f"[{self.display_name}] [STAGE 7: SNAPSHOT] Initial zero-state snapshot applied at {now_str}. "
+                f"Awaiting CU poll results from Master..."
+            )
             self.status_msg_lbl.config(
-                text=f"Connected to Master. Initial snapshot received at {now_str} (Waiting for CU polling to begin)",
+                text=f"● [STAGE 7: CONNECTED] Initial snapshot applied at {now_str} (Waiting for CU counting data)",
                 fg=self.C_TEXT_MUTED,
             )
         else:
             self.candidate_names = cand_names
             self._render_tables(self.candidate_names, is_placeholder=False)
-            grand = sum(self.totals.values())
+            print(
+                f"[{self.display_name}] [STAGE 7: RENDER] ✓ SNAPSHOT #{self.packet_count} rendered: "
+                f"Left feed ({c1_name}={c1_tot}, {c2_name}={c2_tot}, Subtotal={c1_tot + c2_tot}) | "
+                f"Right Grand Total={grand} across {len(cand_names)} candidates"
+            )
             self.status_msg_lbl.config(
-                text=f"● Live Snapshot #{self.packet_count} applied at {now_str} • {len(cand_names)} candidates • Grand Total: {grand:,} votes",
+                text=f"● [STAGE 7: LIVE] SNAPSHOT #{self.packet_count} rendered at {now_str} • "
+                     f"{c1_name}+{c2_name}: {c1_tot + c2_tot:,} votes • Grand Total: {grand:,} votes",
                 fg=self.C_SUCCESS,
             )
 
@@ -723,9 +742,10 @@ class DisplayWindow:
             self.cu_status[cu_id] = connected
             self._update_cu_indicator(cu_id, connected)
 
-        state_str = "CONNECTED" if connected else "OFFLINE"
+        state_str = "ONLINE" if connected else "OFFLINE"
         color = self.C_SUCCESS if connected else self.C_WARNING
-        self.status_msg_lbl.config(text=f"CU Status Update: {cu_id} is now {state_str}", fg=color)
+        print(f"[{self.display_name}] [STAGE 6: CU-STATUS] ← {cu_id} status changed to {state_str}")
+        self.status_msg_lbl.config(text=f"[STAGE 6: CU-STATUS] {cu_id} is now {state_str}", fg=color)
 
     def _update_cu_indicator(self, cu_id, connected):
         badge = self.cu_indicators.get(cu_id)
@@ -754,8 +774,10 @@ class DisplayWindow:
             server.bind((self.host, self.port))
             server.listen(5)
             server.settimeout(1.0)
+            print(f"[{self.display_name}] [STAGE 6: LISTEN] Server active on {self.host}:{self.port} (waiting for Master to connect)...")
             self.events.put(("status", f"LISTENING ON {self.host}:{self.port}", self.C_WARNING))
         except OSError as exc:
+            print(f"[{self.display_name}] [STAGE 6: ERROR] ✗ Port bind failed on {self.host}:{self.port}: {exc}")
             self.events.put(("status", f"PORT BIND FAILED: {exc}", self.C_DANGER))
             return
 
@@ -763,6 +785,7 @@ class DisplayWindow:
             try:
                 client, address = server.accept()
                 self.client_socket = client
+                print(f"[{self.display_name}] [STAGE 6: CONNECT] ✓ Master connected from {address[0]}:{address[1]}")
                 self.events.put((
                     "status",
                     f"● MASTER CONNECTED: {address[0]}:{address[1]}",
@@ -788,9 +811,11 @@ class DisplayWindow:
                     raw, buffer = buffer.split(b"\n", 1)
                     line = raw.decode("utf-8", errors="replace").strip()
                     if line:
+                        print(f"[{self.display_name}] [STAGE 7: RECV] ← Incoming packet from Master ({len(line)} bytes)")
                         self.events.put(("message", line))
         except OSError as exc:
             if not self.stop_event.is_set():
+                print(f"[{self.display_name}] [STAGE 6: ERROR] Socket error from {address[0]}:{address[1]}: {exc}")
                 self.events.put(("status", f"SOCKET ERROR: {exc}", self.C_DANGER))
         finally:
             try:
@@ -800,6 +825,7 @@ class DisplayWindow:
             if self.client_socket is client:
                 self.client_socket = None
             if not self.stop_event.is_set():
+                print(f"[{self.display_name}] [STAGE 6: DISCONNECT] Master disconnected. Listening on {self.host}:{self.port}...")
                 self.events.put((
                     "status",
                     f"○ MASTER DISCONNECTED — Waiting for reconnect: {self.host}:{self.port}",
@@ -852,4 +878,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import '../app_config.dart';
 import '../database/database.dart';
 import 'cu_message_parser.dart';
+import 'display_server_service.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CU Client Service
@@ -46,10 +47,14 @@ typedef CuBatchDataCallback =
 
 typedef CuStatusCallback = void Function(String cuId, bool connected);
 
+typedef CuLogCallback =
+    void Function(DisplayLogLevel level, String message, [String? detail]);
+
 class CuClientService {
   final AppDatabase _database;
   final CuBatchDataCallback onData;
   final CuStatusCallback onStatus;
+  final CuLogCallback? onLog;
 
   bool _running = false;
 
@@ -77,13 +82,26 @@ class CuClientService {
     required AppDatabase database,
     required this.onData,
     required this.onStatus,
+    this.onLog,
   }) : _database = database;
+
+  void _log(DisplayLogLevel level, String message, [String? detail]) {
+    debugPrint('[CUClient] [${level.name.toUpperCase()}] $message');
+    if (detail != null) debugPrint('  → $detail');
+    onLog?.call(level, message, detail);
+  }
 
   // -- Start: connect to all CUs ------------------------------------------------
 
   Future<void> start() async {
     if (_running) return;
     _running = true;
+
+    _log(
+      DisplayLogLevel.info,
+      '[STAGE 2: CU-START] Starting connections to ${AppConfig.cuIds.length} Control Units...',
+      'Target IPs: ${AppConfig.cuIps.join(", ")} | Port: ${AppConfig.cuListenPort}',
+    );
 
     for (int i = 0; i < AppConfig.cuIds.length; i++) {
       final cuLabel = AppConfig.cuIds[i];
@@ -96,6 +114,10 @@ class CuClientService {
 
   /// Sends the trigger message to ALL currently connected CUs.
   void triggerAllCus() {
+    _log(
+      DisplayLogLevel.info,
+      '[STAGE 2: CU-TRIGGER] Triggering all ${_sockets.length} connected CUs...',
+    );
     for (final entry in _sockets.entries) {
       _sendTrigger(entry.value, entry.key);
     }
@@ -106,9 +128,11 @@ class CuClientService {
   void _connectToCu(String cuLabel, String ip) {
     if (!_running) return;
 
-    debugPrint(
-      '[CUClient] Connecting to $cuLabel @ $ip:${AppConfig.cuListenPort}...',
+    _log(
+      DisplayLogLevel.info,
+      '[STAGE 2: CU-CONNECT] Dialing $cuLabel @ $ip:${AppConfig.cuListenPort}...',
     );
+
     Socket.connect(
           ip,
           AppConfig.cuListenPort,
@@ -119,8 +143,10 @@ class CuClientService {
             socket.destroy();
             return;
           }
-          debugPrint(
-            '[CUClient] Connected to $cuLabel @ $ip:${AppConfig.cuListenPort}',
+          _log(
+            DisplayLogLevel.success,
+            '[STAGE 2: CU-CONNECT] ✓ Connected to $cuLabel @ $ip:${AppConfig.cuListenPort}',
+            'Connection established. Sending trigger "${AppConfig.cuTriggerMessage}" to start poll transmission...',
           );
           _sockets[cuLabel] = socket;
 
@@ -140,18 +166,28 @@ class CuClientService {
           socket.listen(
             (bytes) => _onBytes(cuLabel, bytes),
             onError: (e) {
-              debugPrint('[CUClient] Socket error with $cuLabel: $e');
+              _log(
+                DisplayLogLevel.error,
+                '[STAGE 2: CU-SOCKET] Socket error with $cuLabel ($ip): $e',
+              );
               _handleDisconnect(cuLabel, socket, ip);
             },
             onDone: () {
-              debugPrint('[CUClient] Connection to $cuLabel closed');
+              _log(
+                DisplayLogLevel.warning,
+                '[STAGE 2: CU-SOCKET] Connection to $cuLabel closed by remote ($ip)',
+              );
               _handleDisconnect(cuLabel, socket, ip);
             },
             cancelOnError: false,
           );
         })
         .catchError((e) {
-          debugPrint('[CUClient] Failed to connect to $cuLabel @ $ip: $e');
+          _log(
+            DisplayLogLevel.warning,
+            '[STAGE 2: CU-CONNECT] ⚠ Cannot connect to $cuLabel @ $ip:${AppConfig.cuListenPort}',
+            'Waiting for $cuLabel to come online. Will retry in ${AppConfig.reconnectDelayMs}ms...',
+          );
           _scheduleReconnect(cuLabel, ip);
         });
   }
@@ -159,6 +195,11 @@ class CuClientService {
   // -- Raw byte → line processing -----------------------------------------------
 
   void _onBytes(String cuLabel, List<int> bytes) {
+    _log(
+      DisplayLogLevel.data,
+      '[STAGE 3: CU-RECV] ← Incoming raw stream from $cuLabel: received ${bytes.length} bytes',
+    );
+
     // Append decoded bytes to the per-CU line buffer.
     _lineBuffers[cuLabel] =
         (_lineBuffers[cuLabel] ?? '') + String.fromCharCodes(bytes);
@@ -204,25 +245,27 @@ class CuClientService {
   // -- Complete block handler ---------------------------------------------------
 
   Future<void> _handleCompleteBlock(String cuLabel, String block) async {
-    debugPrint('[CUClient] [$cuLabel] Complete block received');
-
     final result = CuMessageParser.parse(block);
     if (result == null) {
-      debugPrint('[CUClient] [$cuLabel] Failed to parse block — discarding');
+      _log(
+        DisplayLogLevel.error,
+        '[STAGE 3: CU-PARSE] ✗ Failed to parse POLLRESULT block from $cuLabel — discarding',
+        block.length > 100 ? '${block.substring(0, 100)}...' : block,
+      );
       return;
     }
 
-    debugPrint(
-      '[CUClient] [$cuLabel] SLNUM=${result.slNum} '
-      'totalPolled=${result.totalPolled} '
-      'candidates=${result.candidateVotes.length}',
+    _log(
+      DisplayLogLevel.success,
+      '[STAGE 3: CU-PARSE] ← Complete block parsed from $cuLabel: SLNUM=${result.slNum}, '
+      'totalPolled=${result.totalPolled}, candidates=${result.candidateVotes.length}',
     );
 
     // Fast in-memory dedup check.
     if (_seenDedupKeys.contains(result.dedupKey)) {
-      debugPrint(
-        '[CUClient] [$cuLabel] Duplicate block '
-        '(SLNUM: ${result.slNum}) — skipping',
+      _log(
+        DisplayLogLevel.info,
+        '[STAGE 4: DB-DEDUP] Duplicate block from $cuLabel (SLNUM: ${result.slNum}) skipped by in-memory cache',
       );
       return;
     }
@@ -231,6 +274,12 @@ class CuClientService {
     await _database.markCuConnected(cuLabel, slNum: result.slNum);
 
     try {
+      _log(
+        DisplayLogLevel.info,
+        '[STAGE 4: DB-COMMIT] Committing vote block for $cuLabel to SQLite database...',
+        'SLNUM: ${result.slNum} | Total: ${result.totalPolled} votes across ${result.candidateVotes.length} candidates',
+      );
+
       // Commit the full block atomically to the database.
       final isNew = await _database.processFullPollResult(
         cuLabel: cuLabel,
@@ -243,20 +292,26 @@ class CuClientService {
 
       if (isNew) {
         _addToDedup(result.dedupKey);
+        _log(
+          DisplayLogLevel.success,
+          '[STAGE 4: DB-COMMIT] ✓ Committed to SQLite: ${result.candidateVotes.length} candidates for $cuLabel (isNew: true)',
+        );
         // Notify coordinator — data is now in DB and in-memory update follows.
         onData(cuLabel, result);
         _stateController.add(null);
-        debugPrint(
-          '[CUClient] [$cuLabel] Processed and saved '
-          '${result.candidateVotes.length} candidates',
-        );
       } else {
         // DB dedup caught it (restart scenario).
         _addToDedup(result.dedupKey);
-        debugPrint('[CUClient] [$cuLabel] DB deduplicated block — skipping');
+        _log(
+          DisplayLogLevel.info,
+          '[STAGE 4: DB-DEDUP] SQLite database deduplicated block for $cuLabel (SLNUM: ${result.slNum}) — skipping',
+        );
       }
     } catch (e) {
-      debugPrint('[CUClient] [$cuLabel] DB error processing block: $e');
+      _log(
+        DisplayLogLevel.error,
+        '[STAGE 4: DB-COMMIT] ✗ SQLite database error processing block for $cuLabel: $e',
+      );
     }
   }
 
@@ -265,11 +320,16 @@ class CuClientService {
   void _sendTrigger(Socket socket, String cuLabel) {
     try {
       socket.write('${AppConfig.cuTriggerMessage}\n');
-      debugPrint(
-        '[CUClient] Sent trigger "${AppConfig.cuTriggerMessage}" to $cuLabel',
+      _log(
+        DisplayLogLevel.info,
+        '[STAGE 2: CU-TRIGGER] → Sent trigger "${AppConfig.cuTriggerMessage}" to $cuLabel',
+        'Instructing $cuLabel to transmit poll results block.',
       );
     } catch (e) {
-      debugPrint('[CUClient] Failed to send trigger to $cuLabel: $e');
+      _log(
+        DisplayLogLevel.error,
+        '[STAGE 2: CU-TRIGGER] ✗ Failed to send trigger to $cuLabel: $e',
+      );
     }
   }
 
@@ -287,6 +347,11 @@ class CuClientService {
     try {
       socket.destroy();
     } catch (_) {}
+
+    _log(
+      DisplayLogLevel.warning,
+      '[STAGE 2: CU-DISCONNECT] $cuLabel disconnected ($ip). Scheduling reconnect in ${AppConfig.reconnectDelayMs}ms...',
+    );
 
     // Re-attempt connection after delay.
     _scheduleReconnect(cuLabel, ip);
