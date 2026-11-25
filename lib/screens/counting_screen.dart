@@ -1,6 +1,7 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import '../app_config.dart';
 import '../database/database.dart';
 import '../services/cu_connection_service.dart';
@@ -170,13 +171,13 @@ class _CountingScreenState extends State<CountingScreen> {
       case CuEventType.preData:
         if (!mounted) return;
         setState(() {
-          _cuPreDataLines[cuIndex].add(event.raw);
           if (event.slnum != null && event.slnum!.isNotEmpty) {
             _cuSlnum[cuIndex] = event.slnum;
             // Reset per-CU display state on new SLNUM
             _cuCurrentCandidate[cuIndex] = null;
             _cuCurrentVotes[cuIndex] = null;
             _cuVotes[cuIndex].clear();
+            _cuPreDataLines[cuIndex].clear();
           }
           if (event.totalPolled != null) {
             _cuTotalPolled[cuIndex] = event.totalPolled!;
@@ -184,6 +185,10 @@ class _CountingScreenState extends State<CountingScreen> {
           }
           if (event.candidateCount != null) {
             _cuCandidateCount[cuIndex] = event.candidateCount!;
+          }
+          // Only display from CANDIDATES onwards (skip POLLRESULT, PST, PET, SLNUM, etc.)
+          if (event.candidateCount != null || event.totalPolled != null) {
+            _cuPreDataLines[cuIndex].add(event.raw);
           }
         });
         break;
@@ -768,18 +773,22 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  Widget _buildEmptyState(String message, IconData icon) {
+  Widget _buildEmptyState(String message, IconData icon, double scale) {
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(icon, size: 36, color: _textMuted.withOpacity(0.5)),
+          Icon(
+            icon,
+            size: _fs(36, scale, min: 22, max: 64),
+            color: _textMuted.withOpacity(0.5),
+          ),
           const SizedBox(height: 12),
           Text(
             message,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 14,
+            style: TextStyle(
+              fontSize: _fs(14, scale, min: 10, max: 28),
               color: _textMuted,
               fontWeight: FontWeight.w600,
             ),
@@ -787,6 +796,18 @@ class _CountingScreenState extends State<CountingScreen> {
         ],
       ),
     );
+  }
+
+  double _fs(double base, double scale, {double min = 8.0, double max = 96.0}) {
+    return (base * scale).clamp(min, max).toDouble();
+  }
+
+  int _getCurrentRoundVotes(String candKey) {
+    int total = 0;
+    for (final cuVoteMap in _cuVotes) {
+      total += cuVoteMap[candKey] ?? 0;
+    }
+    return total;
   }
 
   @override
@@ -807,16 +828,22 @@ class _CountingScreenState extends State<CountingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final screenSize = MediaQuery.sizeOf(context);
+    final scale = math
+        .min(screenSize.width / 1440.0, screenSize.height / 900.0)
+        .clamp(0.65, 2.5);
+    final outerPadding = (12.0 * scale).clamp(6.0, 24.0);
+
     return Scaffold(
       backgroundColor: _bgPrimary,
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.all(outerPadding),
           child: Column(
             children: [
-              _buildHeaderPanel(),
-              const SizedBox(height: 12),
-              Expanded(child: _buildMainContent()),
+              _buildHeaderPanel(scale),
+              SizedBox(height: outerPadding),
+              Expanded(child: _buildMainContent(scale)),
             ],
           ),
         ),
@@ -828,10 +855,24 @@ class _CountingScreenState extends State<CountingScreen> {
   // Header panel
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Widget _buildHeaderPanel() {
+  Widget _buildHeaderPanel(double scale) {
     final anyConnected = _cuConnected.any((c) => c);
+    final gap = (14 * scale).clamp(8.0, 24.0);
+    final gapSm = (8 * scale).clamp(4.0, 14.0);
+    final dividerHeight = (36 * scale).clamp(24.0, 64.0);
+
+    Widget verticalDivider() => Container(
+      width: 1,
+      height: dividerHeight,
+      color: _white.withOpacity(0.22),
+    );
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(
+        horizontal: (20 * scale).clamp(10.0, 36.0),
+        vertical: (12 * scale).clamp(6.0, 22.0),
+      ),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
@@ -847,133 +888,177 @@ class _CountingScreenState extends State<CountingScreen> {
           ),
         ],
       ),
-      child: Row(
-        children: [
-          const Text(
-            'Result Display System',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              color: _white,
-              letterSpacing: -0.5,
-            ),
-          ),
-          const SizedBox(width: 12),
-          // Overall LIVE/OFFLINE indicator
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: _success.withOpacity(0.2),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: _success.withOpacity(0.5)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    color: anyConnected ? _success : _error,
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: (anyConnected ? _success : _error).withOpacity(
-                          0.6,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          return FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.center,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: constraints.maxWidth),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Text(
+                        'Result Display System',
+                        style: TextStyle(
+                          fontSize: _fs(24, scale, min: 15, max: 46),
+                          fontWeight: FontWeight.w800,
+                          color: _white,
+                          letterSpacing: -0.5,
                         ),
-                        blurRadius: 5,
-                        spreadRadius: 1,
+                      ),
+                      SizedBox(width: gap),
+                      // Overall LIVE/OFFLINE indicator
+                      Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: (11 * scale).clamp(7.0, 20.0),
+                          vertical: (5 * scale).clamp(3.0, 10.0),
+                        ),
+                        decoration: BoxDecoration(
+                          color: (anyConnected ? _success : _error).withOpacity(
+                            0.2,
+                          ),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: (anyConnected ? _success : _error)
+                                .withOpacity(0.5),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: (8 * scale).clamp(5.0, 14.0),
+                              height: (8 * scale).clamp(5.0, 14.0),
+                              decoration: BoxDecoration(
+                                color: anyConnected ? _success : _error,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: (anyConnected ? _success : _error)
+                                        .withOpacity(0.6),
+                                    blurRadius: 5,
+                                    spreadRadius: 1,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              anyConnected ? 'LIVE' : 'OFFLINE',
+                              style: TextStyle(
+                                fontSize: _fs(12, scale, min: 9, max: 24),
+                                fontWeight: FontWeight.w800,
+                                color: anyConnected ? _success : _error,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(width: gap),
+                      // Per-CU connection indicators
+                      for (int i = 0; i < 4; i++) ...[
+                        if (i > 0) SizedBox(width: gapSm * 0.75),
+                        _buildCuIndicator(i, scale),
+                      ],
+                      SizedBox(width: gap),
+                      verticalDivider(),
+                      SizedBox(width: gap),
+                      _buildLabeledValue('AC/AS No.', _acAsNumber, scale),
+                      SizedBox(width: gap),
+                      verticalDivider(),
+                      SizedBox(width: gap),
+                      _buildLabeledValue('PC No.', _pcNumber, scale),
+                    ],
+                  ),
+                  SizedBox(width: gap),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      _buildStatChip(
+                        'Total Polled Votes',
+                        '$_totalPolledVotes',
+                        scale,
+                      ),
+                      SizedBox(width: gap),
+                      verticalDivider(),
+                      SizedBox(width: gap),
+                      _buildActionButton(
+                        'Hard Reset',
+                        Icons.restart_alt_rounded,
+                        _handleHardReset,
+                        scale,
+                        color: _error.withOpacity(0.7),
+                      ),
+                      SizedBox(width: gapSm),
+                      _buildIconButton(
+                        Icons.download_rounded,
+                        _handleExportData,
+                        scale,
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  anyConnected ? 'LIVE' : 'OFFLINE',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    color: anyConnected ? _success : _error,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildCuIndicator(int cuIndex, double scale) {
+    final connected = _cuConnected[cuIndex];
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: (9 * scale).clamp(6.0, 16.0),
+        vertical: (5 * scale).clamp(3.0, 9.0),
+      ),
+      decoration: BoxDecoration(
+        color: connected
+            ? _success.withOpacity(0.18)
+            : _white.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: connected
+              ? _success.withOpacity(0.5)
+              : _white.withOpacity(0.2),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: (7 * scale).clamp(4.0, 12.0),
+            height: (7 * scale).clamp(4.0, 12.0),
+            decoration: BoxDecoration(
+              color: connected ? _success : _textMuted,
+              shape: BoxShape.circle,
             ),
           ),
-          const SizedBox(width: 12),
-          // Per-CU connection indicators
-          ...List.generate(4, (i) => _buildCuIndicator(i)),
-          const SizedBox(width: 8),
-          Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
-          const SizedBox(width: 16),
-          _buildLabeledValue('AC/AS No.', _acAsNumber),
-          const SizedBox(width: 16),
-          Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
-          const SizedBox(width: 16),
-          _buildLabeledValue('PC No.', _pcNumber),
-          const Spacer(),
-          _buildStatChip('Total Polled Votes', '$_totalPolledVotes'),
-          const SizedBox(width: 8),
-          Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
-          const SizedBox(width: 12),
-          _buildActionButton(
-            'Hard Reset',
-            Icons.restart_alt_rounded,
-            _handleHardReset,
-            color: _error.withOpacity(0.7),
+          const SizedBox(width: 5),
+          Text(
+            'CU-0${cuIndex + 1}',
+            style: TextStyle(
+              fontSize: _fs(12, scale, min: 9, max: 24),
+              fontWeight: FontWeight.w700,
+              color: connected ? _success : _white.withOpacity(0.5),
+              letterSpacing: 0.3,
+            ),
           ),
-          const SizedBox(width: 8),
-          _buildIconButton(Icons.download_rounded, _handleExportData),
         ],
       ),
     );
   }
 
-  Widget _buildCuIndicator(int cuIndex) {
-    final connected = _cuConnected[cuIndex];
-    return Padding(
-      padding: const EdgeInsets.only(left: 6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: connected
-              ? _success.withOpacity(0.18)
-              : _white.withOpacity(0.08),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: connected
-                ? _success.withOpacity(0.5)
-                : _white.withOpacity(0.2),
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                color: connected ? _success : _textMuted,
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: 4),
-            Text(
-              'CU-0${cuIndex + 1}',
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                color: connected ? _success : _white.withOpacity(0.5),
-                letterSpacing: 0.3,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLabeledValue(String label, String value) {
+  Widget _buildLabeledValue(String label, String value, double scale) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -981,16 +1066,16 @@ class _CountingScreenState extends State<CountingScreen> {
         Text(
           label,
           style: TextStyle(
-            fontSize: 10,
+            fontSize: _fs(12, scale, min: 9, max: 22),
             fontWeight: FontWeight.w600,
-            color: _white.withOpacity(0.6),
+            color: _white.withOpacity(0.7),
           ),
         ),
         const SizedBox(height: 2),
         Text(
           value,
-          style: const TextStyle(
-            fontSize: 15,
+          style: TextStyle(
+            fontSize: _fs(18, scale, min: 13, max: 34),
             fontWeight: FontWeight.w900,
             color: _white,
             letterSpacing: 0.5,
@@ -1000,9 +1085,12 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  Widget _buildStatChip(String label, String value) {
+  Widget _buildStatChip(String label, String value, double scale) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: EdgeInsets.symmetric(
+        horizontal: (12 * scale).clamp(8.0, 22.0),
+        vertical: (8 * scale).clamp(5.0, 14.0),
+      ),
       decoration: BoxDecoration(
         color: _white,
         borderRadius: BorderRadius.circular(10),
@@ -1016,20 +1104,21 @@ class _CountingScreenState extends State<CountingScreen> {
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Text(
             '$label:',
-            style: const TextStyle(
-              fontSize: 10,
+            style: TextStyle(
+              fontSize: _fs(12.5, scale, min: 9.5, max: 24),
               fontWeight: FontWeight.w600,
               color: _textSecondary,
             ),
           ),
-          const SizedBox(width: 5),
+          const SizedBox(width: 6),
           Text(
             value,
-            style: const TextStyle(
-              fontSize: 14,
+            style: TextStyle(
+              fontSize: _fs(18, scale, min: 13, max: 34),
               fontWeight: FontWeight.w900,
               color: _primary,
             ),
@@ -1042,7 +1131,8 @@ class _CountingScreenState extends State<CountingScreen> {
   Widget _buildActionButton(
     String label,
     IconData icon,
-    VoidCallback onPressed, {
+    VoidCallback onPressed,
+    double scale, {
     Color? color,
   }) {
     return Material(
@@ -1051,7 +1141,10 @@ class _CountingScreenState extends State<CountingScreen> {
         onTap: onPressed,
         borderRadius: BorderRadius.circular(10),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          padding: EdgeInsets.symmetric(
+            horizontal: (14 * scale).clamp(8.0, 24.0),
+            vertical: (9 * scale).clamp(5.0, 16.0),
+          ),
           decoration: BoxDecoration(
             color: color ?? _white.withOpacity(0.15),
             borderRadius: BorderRadius.circular(10),
@@ -1060,12 +1153,12 @@ class _CountingScreenState extends State<CountingScreen> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, color: _white, size: 15),
-              const SizedBox(width: 5),
+              Icon(icon, color: _white, size: _fs(17, scale, min: 13, max: 30)),
+              const SizedBox(width: 6),
               Text(
                 label,
-                style: const TextStyle(
-                  fontSize: 11,
+                style: TextStyle(
+                  fontSize: _fs(13, scale, min: 10, max: 24),
                   fontWeight: FontWeight.w700,
                   color: _white,
                 ),
@@ -1077,20 +1170,28 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  Widget _buildIconButton(IconData icon, VoidCallback onPressed) {
+  Widget _buildIconButton(
+    IconData icon,
+    VoidCallback onPressed,
+    double scale,
+  ) {
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onPressed,
         borderRadius: BorderRadius.circular(10),
         child: Container(
-          padding: const EdgeInsets.all(9),
+          padding: EdgeInsets.all((10 * scale).clamp(6.0, 18.0)),
           decoration: BoxDecoration(
             color: _white.withOpacity(0.15),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: _white.withOpacity(0.25)),
           ),
-          child: Icon(icon, color: _white, size: 18),
+          child: Icon(
+            icon,
+            color: _white,
+            size: _fs(20, scale, min: 15, max: 36),
+          ),
         ),
       ),
     );
@@ -1100,7 +1201,7 @@ class _CountingScreenState extends State<CountingScreen> {
   // Main content — 50/50 split with LayoutBuilder
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Widget _buildMainContent() {
+  Widget _buildMainContent(double scale) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final availableHeight = constraints.maxHeight;
@@ -1118,14 +1219,17 @@ class _CountingScreenState extends State<CountingScreen> {
                     Expanded(
                       child: Padding(
                         padding: const EdgeInsets.only(right: 4),
-                        child: _buildCandidateInfoPanel(availableHeight),
+                        child: _buildCandidateInfoPanel(availableHeight, scale),
                       ),
                     ),
                     // LEFT-RIGHT: Cumulative Results
                     Expanded(
                       child: Padding(
                         padding: const EdgeInsets.only(left: 4),
-                        child: _buildCumulativeResultsPanel(availableHeight),
+                        child: _buildCumulativeResultsPanel(
+                          availableHeight,
+                          scale,
+                        ),
                       ),
                     ),
                   ],
@@ -1136,7 +1240,7 @@ class _CountingScreenState extends State<CountingScreen> {
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.only(left: 6),
-                child: _buildCuGrid(availableHeight),
+                child: _buildCuGrid(availableHeight, scale),
               ),
             ),
           ],
@@ -1149,8 +1253,9 @@ class _CountingScreenState extends State<CountingScreen> {
   // TOP-LEFT: Candidate Information Panel
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Widget _buildCandidateInfoPanel(double availableHeight) {
-    final fontSize = (availableHeight * 0.015).clamp(10.0, 14.0);
+  Widget _buildCandidateInfoPanel(double availableHeight, double scale) {
+    final fontSize = _fs(13.5, scale, min: 10, max: 28);
+    final symbolSize = (34 * scale).clamp(22.0, 64.0);
     return Container(
       decoration: BoxDecoration(
         color: _bgCard,
@@ -1168,7 +1273,10 @@ class _CountingScreenState extends State<CountingScreen> {
         children: [
           // Header bar
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            padding: EdgeInsets.symmetric(
+              horizontal: (14 * scale).clamp(8.0, 24.0),
+              vertical: (9 * scale).clamp(5.0, 16.0),
+            ),
             decoration: const BoxDecoration(
               color: _primary,
               borderRadius: BorderRadius.only(
@@ -1178,23 +1286,30 @@ class _CountingScreenState extends State<CountingScreen> {
             ),
             child: Row(
               children: [
-                const Icon(Icons.how_to_vote_rounded, size: 15, color: _white),
+                Icon(
+                  Icons.how_to_vote_rounded,
+                  size: _fs(15, scale, min: 12, max: 28),
+                  color: _white,
+                ),
                 const SizedBox(width: 7),
-                const Text(
-                  'Candidate Information',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: _white,
-                    letterSpacing: 0.2,
+                Flexible(
+                  child: Text(
+                    'Candidate Information',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: _fs(13, scale, min: 10, max: 26),
+                      fontWeight: FontWeight.w700,
+                      color: _white,
+                      letterSpacing: 0.2,
+                    ),
                   ),
                 ),
                 if (_constituencyCandidates.isNotEmpty) ...[
-                  const Spacer(),
+                  const SizedBox(width: 6),
                   Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: (8 * scale).clamp(5.0, 14.0),
+                      vertical: (2 * scale).clamp(1.0, 6.0),
                     ),
                     decoration: BoxDecoration(
                       color: _white.withOpacity(0.15),
@@ -1202,8 +1317,8 @@ class _CountingScreenState extends State<CountingScreen> {
                     ),
                     child: Text(
                       '${_constituencyCandidates.length} candidates',
-                      style: const TextStyle(
-                        fontSize: 11,
+                      style: TextStyle(
+                        fontSize: _fs(11, scale, min: 8.5, max: 22),
                         fontWeight: FontWeight.w600,
                         color: _white,
                       ),
@@ -1219,6 +1334,7 @@ class _CountingScreenState extends State<CountingScreen> {
                 ? _buildEmptyState(
                     'Waiting for Constituency data...',
                     Icons.hourglass_empty_rounded,
+                    scale,
                   )
                 : ListView.builder(
                     padding: const EdgeInsets.symmetric(
@@ -1228,7 +1344,13 @@ class _CountingScreenState extends State<CountingScreen> {
                     itemCount: _constituencyCandidates.length,
                     itemBuilder: (context, index) {
                       final c = _constituencyCandidates[index];
-                      return _buildCandidateInfoRow(c, index, fontSize);
+                      return _buildCandidateInfoRow(
+                        c,
+                        index,
+                        fontSize,
+                        symbolSize,
+                        scale,
+                      );
                     },
                   ),
           ),
@@ -1241,6 +1363,8 @@ class _CountingScreenState extends State<CountingScreen> {
     CandidateInfo candidate,
     int index,
     double fontSize,
+    double symbolSize,
+    double scale,
   ) {
     Widget symbolWidget;
     if (candidate.symbolPath.isNotEmpty) {
@@ -1249,34 +1373,37 @@ class _CountingScreenState extends State<CountingScreen> {
           borderRadius: BorderRadius.circular(4),
           child: Image.file(
             File(candidate.symbolPath),
-            width: 36,
-            height: 36,
+            width: symbolSize,
+            height: symbolSize,
             fit: BoxFit.contain,
-            errorBuilder: (_, __, ___) => const Icon(
+            errorBuilder: (_, __, ___) => Icon(
               Icons.image_not_supported_rounded,
-              size: 28,
+              size: symbolSize * 0.78,
               color: _textMuted,
             ),
           ),
         );
       } catch (_) {
-        symbolWidget = const Icon(
+        symbolWidget = Icon(
           Icons.image_not_supported_rounded,
-          size: 28,
+          size: symbolSize * 0.78,
           color: _textMuted,
         );
       }
     } else {
-      symbolWidget = const Icon(
+      symbolWidget = Icon(
         Icons.how_to_vote_outlined,
-        size: 28,
+        size: symbolSize * 0.78,
         color: _textMuted,
       );
     }
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 2),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      padding: EdgeInsets.symmetric(
+        horizontal: (8 * scale).clamp(4.0, 14.0),
+        vertical: (6 * scale).clamp(3.0, 10.0),
+      ),
       decoration: BoxDecoration(
         color: index.isEven ? _bgCardAlt.withOpacity(0.6) : Colors.transparent,
         borderRadius: BorderRadius.circular(6),
@@ -1284,7 +1411,7 @@ class _CountingScreenState extends State<CountingScreen> {
       child: Row(
         children: [
           Container(
-            width: 28,
+            width: (28 * scale).clamp(20.0, 56.0),
             alignment: Alignment.centerLeft,
             child: Text(
               '${candidate.number}',
@@ -1318,8 +1445,14 @@ class _CountingScreenState extends State<CountingScreen> {
   // BOTTOM-LEFT: Cumulative Results Table
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Widget _buildCumulativeResultsPanel(double availableHeight) {
-    final rowHeight = (availableHeight * 0.03).clamp(28.0, 42.0);
+  Widget _buildCumulativeResultsPanel(double availableHeight, double scale) {
+    final candFontSize = _fs(18, scale, min: 13, max: 36);
+    final votesFontSize = _fs(19, scale, min: 13, max: 38);
+    final headerFontSize = _fs(13, scale, min: 10, max: 26);
+    final rowHeight = math.max(
+      (availableHeight * 0.042).clamp(32.0, 82.0),
+      votesFontSize * 2.15,
+    );
 
     // Build ordered candidate list
     final List<String> orderedKeys = [];
@@ -1350,7 +1483,10 @@ class _CountingScreenState extends State<CountingScreen> {
         children: [
           // Header bar
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            padding: EdgeInsets.symmetric(
+              horizontal: (14 * scale).clamp(8.0, 24.0),
+              vertical: (9 * scale).clamp(5.0, 16.0),
+            ),
             decoration: const BoxDecoration(
               color: _primaryLight,
               borderRadius: BorderRadius.only(
@@ -1358,17 +1494,24 @@ class _CountingScreenState extends State<CountingScreen> {
                 topRight: Radius.circular(9),
               ),
             ),
-            child: const Row(
+            child: Row(
               children: [
-                Icon(Icons.bar_chart_rounded, size: 15, color: _white),
-                SizedBox(width: 7),
-                Text(
-                  'Cumulative Results',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: _white,
-                    letterSpacing: 0.2,
+                Icon(
+                  Icons.bar_chart_rounded,
+                  size: _fs(15, scale, min: 12, max: 28),
+                  color: _white,
+                ),
+                const SizedBox(width: 7),
+                Flexible(
+                  child: Text(
+                    'Cumulative Results',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: _fs(13, scale, min: 10, max: 26),
+                      fontWeight: FontWeight.w700,
+                      color: _white,
+                      letterSpacing: 0.2,
+                    ),
                   ),
                 ),
               ],
@@ -1376,32 +1519,60 @@ class _CountingScreenState extends State<CountingScreen> {
           ),
           // Table header row
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: EdgeInsets.symmetric(
+              horizontal: (12 * scale).clamp(6.0, 20.0),
+              vertical: (6 * scale).clamp(4.0, 12.0),
+            ),
             decoration: const BoxDecoration(
               color: _headerLight,
               border: Border(bottom: BorderSide(color: _border, width: 1)),
             ),
-            child: const Row(
+            child: Row(
               children: [
-                SizedBox(
-                  width: 90,
-                  child: Text(
-                    'CANDIDATE',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: _primary,
+                Expanded(
+                  flex: 2,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'CANDIDATE',
+                      style: TextStyle(
+                        fontSize: headerFontSize,
+                        fontWeight: FontWeight.w700,
+                        color: _primary,
+                      ),
                     ),
                   ),
                 ),
                 Expanded(
-                  child: Text(
-                    'VOTES',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: _primary,
+                  flex: 3,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.center,
+                    child: Text(
+                      'CURR. ROUND',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: headerFontSize,
+                        fontWeight: FontWeight.w700,
+                        color: _primary,
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  flex: 3,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.center,
+                    child: Text(
+                      'TOTAL',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: headerFontSize,
+                        fontWeight: FontWeight.w700,
+                        color: _primary,
+                      ),
                     ),
                   ),
                 ),
@@ -1414,6 +1585,7 @@ class _CountingScreenState extends State<CountingScreen> {
                 ? _buildEmptyState(
                     'No results yet...',
                     Icons.hourglass_empty_rounded,
+                    scale,
                   )
                 : ListView.builder(
                     padding: const EdgeInsets.symmetric(vertical: 2),
@@ -1424,12 +1596,17 @@ class _CountingScreenState extends State<CountingScreen> {
                       final numStr = key.startsWith('CAND-')
                           ? key.substring(5)
                           : key;
-                      final votes = _cumulativeData[key] ?? 0;
+                      final currentRoundVotes = _getCurrentRoundVotes(key);
+                      final totalVotes = _cumulativeData[key] ?? 0;
                       return _buildCumulativeRow(
                         numStr,
-                        votes,
+                        currentRoundVotes,
+                        totalVotes,
                         index,
                         rowHeight,
+                        candFontSize,
+                        votesFontSize,
+                        scale,
                       );
                     },
                   ),
@@ -1441,49 +1618,85 @@ class _CountingScreenState extends State<CountingScreen> {
 
   Widget _buildCumulativeRow(
     String candNum,
-    int votes,
+    int currentRoundVotes,
+    int totalVotes,
     int index,
     double rowHeight,
+    double candFontSize,
+    double votesFontSize,
+    double scale,
   ) {
     return Container(
       height: rowHeight,
       margin: const EdgeInsets.symmetric(vertical: 1, horizontal: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 6),
+      padding: EdgeInsets.symmetric(horizontal: (6 * scale).clamp(4.0, 12.0)),
       decoration: BoxDecoration(
         color: index.isEven ? _bgCardAlt.withOpacity(0.5) : Colors.transparent,
         borderRadius: BorderRadius.circular(5),
       ),
       child: Row(
         children: [
-          SizedBox(
-            width: 90,
+          Expanded(
+            flex: 2,
             child: Text(
               candNum,
-              style: const TextStyle(
-                fontSize: 14,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: candFontSize,
                 fontWeight: FontWeight.w700,
                 color: _textPrimary,
               ),
             ),
           ),
           Expanded(
+            flex: 3,
             child: Center(
               child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 3,
+                padding: EdgeInsets.symmetric(
+                  horizontal: (8 * scale).clamp(4.0, 14.0),
+                  vertical: (3 * scale).clamp(2.0, 6.0),
                 ),
                 decoration: BoxDecoration(
-                  color: _primary.withOpacity(0.08),
+                  color: _primarySoft.withOpacity(0.75),
                   borderRadius: BorderRadius.circular(6),
                 ),
-                child: Text(
-                  '$votes',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w900,
-                    color: _primary,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    '$currentRoundVotes',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: votesFontSize,
+                      fontWeight: FontWeight.w800,
+                      color: _textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Center(
+              child: Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: (8 * scale).clamp(4.0, 14.0),
+                  vertical: (3 * scale).clamp(2.0, 6.0),
+                ),
+                decoration: BoxDecoration(
+                  color: _primary.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    '$totalVotes',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: votesFontSize,
+                      fontWeight: FontWeight.w900,
+                      color: _primary,
+                    ),
                   ),
                 ),
               ),
@@ -1498,7 +1711,7 @@ class _CountingScreenState extends State<CountingScreen> {
   // RIGHT HALF: 2×2 CU Grid
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Widget _buildCuGrid(double availableHeight) {
+  Widget _buildCuGrid(double availableHeight, double scale) {
     return Column(
       children: [
         Expanded(
@@ -1507,13 +1720,13 @@ class _CountingScreenState extends State<CountingScreen> {
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.only(right: 4, bottom: 4),
-                  child: _buildCuPanel(0, 'CU-01', availableHeight),
+                  child: _buildCuPanel(0, 'CU-01', availableHeight, scale),
                 ),
               ),
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.only(left: 4, bottom: 4),
-                  child: _buildCuPanel(1, 'CU-02', availableHeight),
+                  child: _buildCuPanel(1, 'CU-02', availableHeight, scale),
                 ),
               ),
             ],
@@ -1525,13 +1738,13 @@ class _CountingScreenState extends State<CountingScreen> {
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.only(right: 4, top: 4),
-                  child: _buildCuPanel(2, 'CU-03', availableHeight),
+                  child: _buildCuPanel(2, 'CU-03', availableHeight, scale),
                 ),
               ),
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.only(left: 4, top: 4),
-                  child: _buildCuPanel(3, 'CU-04', availableHeight),
+                  child: _buildCuPanel(3, 'CU-04', availableHeight, scale),
                 ),
               ),
             ],
@@ -1541,28 +1754,29 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  Widget _buildCuPanel(int cuIndex, String label, double availableHeight) {
+  Widget _buildCuPanel(
+    int cuIndex,
+    String label,
+    double availableHeight,
+    double scale,
+  ) {
     final connected = _cuConnected[cuIndex];
     final candKey = _cuCurrentCandidate[cuIndex];
     final votes = _cuCurrentVotes[cuIndex];
     final preLines = _cuPreDataLines[cuIndex];
+    final cuSerial = _cuSlnum[cuIndex];
 
-    final candFontSize = (availableHeight * 0.055).clamp(28.0, 52.0);
-    final votesFontSize = (availableHeight * 0.045).clamp(24.0, 46.0);
+    final candFontSize = _fs(42, scale, min: 18, max: 88);
+    final votesFontSize = _fs(36, scale, min: 16, max: 76);
 
     return Container(
       decoration: BoxDecoration(
         color: _bgCard,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: connected ? _success : _border,
-          width: connected ? 2.5 : 1.5,
-        ),
+        border: Border.all(color: _border, width: 1.5),
         boxShadow: [
           BoxShadow(
-            color: connected
-                ? _success.withOpacity(0.12)
-                : Colors.black.withOpacity(0.05),
+            color: Colors.black.withOpacity(0.05),
             blurRadius: 14,
             offset: const Offset(0, 4),
           ),
@@ -1573,7 +1787,10 @@ class _CountingScreenState extends State<CountingScreen> {
         children: [
           // Header bar
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: EdgeInsets.symmetric(
+              horizontal: (13 * scale).clamp(8.0, 24.0),
+              vertical: (10 * scale).clamp(6.0, 18.0),
+            ),
             decoration: BoxDecoration(
               color: connected ? _primary : _primarySoft,
               borderRadius: const BorderRadius.only(
@@ -1585,24 +1802,51 @@ class _CountingScreenState extends State<CountingScreen> {
               children: [
                 Icon(
                   Icons.device_hub_rounded,
-                  size: 13,
+                  size: _fs(15, scale, min: 11, max: 28),
                   color: connected ? _white.withOpacity(0.8) : _textSecondary,
                 ),
                 const SizedBox(width: 6),
                 Text(
                   label,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: _fs(15, scale, min: 11.5, max: 30),
                     fontWeight: FontWeight.w700,
                     color: connected ? _white : _textSecondary,
                     letterSpacing: 0.3,
                   ),
                 ),
+                if (cuSerial != null && cuSerial.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Container(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: (8 * scale).clamp(5.0, 14.0),
+                        vertical: (2.5 * scale).clamp(1.5, 5.0),
+                      ),
+                      decoration: BoxDecoration(
+                        color: connected
+                            ? _white.withOpacity(0.18)
+                            : _primary.withOpacity(0.08),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        'ID: $cuSerial',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: _fs(12.5, scale, min: 9.5, max: 24),
+                          fontWeight: FontWeight.w700,
+                          color: connected ? _white : _primary,
+                          letterSpacing: 0.3,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
                 const Spacer(),
                 // Connection dot
                 Container(
-                  width: 8,
-                  height: 8,
+                  width: (9 * scale).clamp(7.0, 16.0),
+                  height: (9 * scale).clamp(7.0, 16.0),
                   decoration: BoxDecoration(
                     color: connected ? _success : _textMuted.withOpacity(0.5),
                     shape: BoxShape.circle,
@@ -1621,7 +1865,7 @@ class _CountingScreenState extends State<CountingScreen> {
                 Text(
                   connected ? 'Connected' : 'Disconnected',
                   style: TextStyle(
-                    fontSize: 10,
+                    fontSize: _fs(11.5, scale, min: 9, max: 22),
                     fontWeight: FontWeight.w600,
                     color: connected ? _success : _textMuted.withOpacity(0.7),
                   ),
@@ -1633,17 +1877,25 @@ class _CountingScreenState extends State<CountingScreen> {
           Expanded(
             child: Center(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                padding: EdgeInsets.symmetric(
+                  horizontal: (12 * scale).clamp(6.0, 24.0),
+                ),
                 child: candKey != null
                     ? _buildCuPanelCandidateDisplay(
                         candKey,
                         votes,
                         candFontSize,
                         votesFontSize,
+                        scale,
                       )
                     : preLines.isNotEmpty
-                    ? _buildCuPanelPreDataDisplay(preLines)
-                    : _buildCuPanelWaiting(connected),
+                    ? _buildCuPanelPreDataDisplay(
+                        preLines,
+                        candFontSize,
+                        votesFontSize,
+                        scale,
+                      )
+                    : _buildCuPanelWaiting(connected, scale),
               ),
             ),
           ),
@@ -1652,40 +1904,50 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  Widget _buildCuPanelCandidateDisplay(
-    String candKey,
-    int? votes,
-    double candFontSize,
-    double votesFontSize,
+  Widget _buildCuPanelKeyValueDisplay(
+    String title,
+    String value,
+    double titleFontSize,
+    double valueFontSize,
+    double scale,
   ) {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Text(
-          candKey,
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: candFontSize,
-            fontWeight: FontWeight.w900,
-            color: _textPrimary,
-            letterSpacing: 0.5,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            title,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: titleFontSize,
+              fontWeight: FontWeight.w900,
+              color: _textPrimary,
+              letterSpacing: 0.5,
+            ),
           ),
         ),
-        const SizedBox(height: 12),
+        SizedBox(height: (12 * scale).clamp(6.0, 24.0)),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+          padding: EdgeInsets.symmetric(
+            horizontal: (24 * scale).clamp(12.0, 44.0),
+            vertical: (12 * scale).clamp(6.0, 22.0),
+          ),
           decoration: BoxDecoration(
             color: _primary.withOpacity(0.1),
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: _primary.withOpacity(0.25), width: 2),
           ),
-          child: Text(
-            '${votes ?? 0}',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: votesFontSize,
-              fontWeight: FontWeight.w900,
-              color: _primary,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: valueFontSize,
+                fontWeight: FontWeight.w900,
+                color: _primary,
+              ),
             ),
           ),
         ),
@@ -1693,34 +1955,76 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  Widget _buildCuPanelPreDataDisplay(List<String> lines) {
+  Widget _buildCuPanelCandidateDisplay(
+    String candKey,
+    int? votes,
+    double candFontSize,
+    double votesFontSize,
+    double scale,
+  ) {
+    return _buildCuPanelKeyValueDisplay(
+      candKey,
+      '${votes ?? 0}',
+      candFontSize,
+      votesFontSize,
+      scale,
+    );
+  }
+
+  Widget _buildCuPanelPreDataDisplay(
+    List<String> lines,
+    double titleFontSize,
+    double valueFontSize,
+    double scale,
+  ) {
     final lastLine = lines.last;
-    return Text(
-      lastLine,
-      textAlign: TextAlign.center,
-      style: const TextStyle(
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
-        color: _textSecondary,
+    final parts = lastLine.split(',');
+    final rawKey = parts.isNotEmpty ? parts[0].trim().toUpperCase() : '';
+    final rawVal = parts.length > 1
+        ? parts[1].trim().replaceFirst(RegExp(r'^VOTES-', caseSensitive: false), '')
+        : '';
+
+    final displayTitle = rawKey == 'TOTALPOLLED' ? 'TOTAL VOTES' : rawKey;
+    if (displayTitle.isNotEmpty && rawVal.isNotEmpty) {
+      return _buildCuPanelKeyValueDisplay(
+        displayTitle,
+        rawVal,
+        titleFontSize,
+        valueFontSize,
+        scale,
+      );
+    }
+
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(
+        lastLine,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          fontSize: titleFontSize,
+          fontWeight: FontWeight.w900,
+          color: _textPrimary,
+          letterSpacing: 0.5,
+        ),
       ),
     );
   }
 
-  Widget _buildCuPanelWaiting(bool connected) {
+  Widget _buildCuPanelWaiting(bool connected, double scale) {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Icon(
           connected ? Icons.hourglass_top_rounded : Icons.device_hub_rounded,
-          size: 36,
+          size: _fs(36, scale, min: 22, max: 64),
           color: _textMuted.withOpacity(0.35),
         ),
         const SizedBox(height: 10),
         Text(
           connected ? 'Waiting...' : 'Connecting...',
           textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontSize: 13,
+          style: TextStyle(
+            fontSize: _fs(13, scale, min: 10, max: 26),
             color: _textMuted,
             fontWeight: FontWeight.w600,
           ),
