@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:io';
 import '../app_config.dart';
@@ -80,7 +80,7 @@ class _CountingScreenState extends State<CountingScreen> {
       return CuConnectionService(
         cuId: 'CU-0${i + 1}',
         cuIp: AppConfig.cuHosts[i],
-        cuPort: AppConfig.cuPort,
+        cuPort: AppConfig.cuPorts[i],
         connectTimeout: Duration(seconds: AppConfig.cuConnectTimeoutSeconds),
         reconnectInterval: Duration(
           seconds: AppConfig.cuReconnectIntervalSeconds,

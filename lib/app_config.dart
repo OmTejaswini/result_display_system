@@ -25,6 +25,9 @@ class AppConfig {
     65435, // CU-04
   ];
 
+  /// Default single CU port fallback.
+  static int get cuPort => cuPorts.isNotEmpty ? cuPorts.first : 65432;
+
   /// Timeout (seconds) when attempting to connect.
   static const int cuConnectTimeoutSeconds = 5;
 

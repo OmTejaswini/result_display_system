@@ -36,79 +36,84 @@ class ModeSelectionScreen extends StatelessWidget {
           ),
         ),
         child: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              // Logo/Icon
-              Container(
-                width: 80,
-                height: 80,
-                decoration: BoxDecoration(
-                  color: _white.withOpacity(0.15),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: _white.withOpacity(0.25), width: 2),
-                ),
-                child: const Icon(
-                  Icons.how_to_vote_rounded,
-                  size: 40,
-                  color: _white,
-                ),
-              ),
-              const SizedBox(height: 24),
-
-              // Title
-              const Text(
-                'Result Display System',
-                style: TextStyle(
-                  fontSize: 36,
-                  fontWeight: FontWeight.w800,
-                  color: _white,
-                  letterSpacing: -0.5,
-                ),
-              ),
-              const SizedBox(height: 12),
-
-              // Subtitle
-              Text(
-                'Election Counting Display',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w500,
-                  color: _white.withOpacity(0.7),
-                ),
-              ),
-              const SizedBox(height: 60),
-
-              // Single mode card
-              _buildModeCard(
-                context,
-                title: 'Counting Screen',
-                description:
-                    'View real-time counting results, candidate-wise cumulative data, and CU round data with one-round delay display',
-                icon: Icons.poll_rounded,
-                accentColor: _accent,
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const CountingScreen(),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                // Logo/Icon
+                Container(
+                  width: 80,
+                  height: 80,
+                  decoration: BoxDecoration(
+                    color: _white.withOpacity(0.15),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: _white.withOpacity(0.25),
+                      width: 2,
                     ),
-                  );
-                },
-              ),
-
-              const SizedBox(height: 60),
-
-              // Footer
-              Text(
-                'Â© 2026 Bharat Electronics Limited',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: _white.withOpacity(0.4),
+                  ),
+                  child: const Icon(
+                    Icons.how_to_vote_rounded,
+                    size: 40,
+                    color: _white,
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 24),
+
+                // Title
+                const Text(
+                  'Result Display System',
+                  style: TextStyle(
+                    fontSize: 36,
+                    fontWeight: FontWeight.w800,
+                    color: _white,
+                    letterSpacing: -0.5,
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // Subtitle
+                Text(
+                  'Election Counting Display',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w500,
+                    color: _white.withOpacity(0.7),
+                  ),
+                ),
+                const SizedBox(height: 60),
+
+                // Single mode card
+                _buildModeCard(
+                  context,
+                  title: 'Counting Screen',
+                  description:
+                      'View real-time counting results, candidate-wise cumulative data, and CU round data with one-round delay display',
+                  icon: Icons.poll_rounded,
+                  accentColor: _accent,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const CountingScreen(),
+                      ),
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 60),
+
+                // Footer
+                Text(
+                  'Â© 2026 Bharat Electronics Limited',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: _white.withOpacity(0.4),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -157,14 +162,12 @@ class ModeSelectionScreen extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: accentColor.withOpacity(0.1),
                   shape: BoxShape.circle,
-                  border:
-                      Border.all(color: accentColor.withOpacity(0.2), width: 2),
+                  border: Border.all(
+                    color: accentColor.withOpacity(0.2),
+                    width: 2,
+                  ),
                 ),
-                child: Icon(
-                  icon,
-                  size: 45,
-                  color: accentColor,
-                ),
+                child: Icon(icon, size: 45, color: accentColor),
               ),
               const SizedBox(height: 28),
 
