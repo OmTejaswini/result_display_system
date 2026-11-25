@@ -1,33 +1,46 @@
 /// ============================================================
-///  APP CONFIGURATION — Modify all system parameters here.
+///  APP CONFIGURATION — All system parameters here.
+///  Edit this file to point at the real CU IPs/ports.
 /// ============================================================
 class AppConfig {
-  AppConfig._(); // Prevent instantiation.
+  AppConfig._();
 
-  // ── CU TCP Connection ─────────────────────────────────────────────────────
-  /// IP address of the Control Unit (Python TCP server).
-  static const String cuHost = '127.0.0.1';
+  // ── Four CU TCP Connections ──────────────────────────────────
+  /// IP addresses of the four Control Units.
+  /// For Windows testing with the simulator, all four can be '127.0.0.1'
+  /// and differentiated by port below.
+  static const List<String> cuHosts = [
+    '127.0.0.1', // CU-01
+    '127.0.0.1', // CU-02
+    '127.0.0.1', // CU-03
+    '127.0.0.1', // CU-04
+  ];
 
-  /// TCP port the Control Unit listens on.
-  static const int cuPort = 65432;
+  /// TCP ports for each CU (index-matched to cuHosts).
+  /// For production where all CUs share the same port, set all to the same value.
+  static const List<int> cuPorts = [
+    65432, // CU-01
+    65433, // CU-02
+    65434, // CU-03
+    65435, // CU-04
+  ];
 
-  /// Timeout (seconds) when attempting to connect to the CU.
+  /// Timeout (seconds) when attempting to connect.
   static const int cuConnectTimeoutSeconds = 5;
 
-  // ── Auto-scroll ───────────────────────────────────────────────────────────
-  /// Seconds of inactivity after which the candidate list auto-scrolls.
-  static const int autoScrollInactivitySeconds = 10;
+  /// How often (seconds) to retry a disconnected CU.
+  static const int cuReconnectIntervalSeconds = 30;
 
-  /// Period (seconds) between auto-scroll steps.
-  static const int autoScrollPeriodSeconds = 5;
+  // ── Constituency data file ───────────────────────────────────
+  /// Absolute path to Constituency.dat file.
+  /// Leave empty to let the app search the executable's directory.
+  static const String constituencyDatPath = '';
 
-  /// Maximum candidates shown at one time per panel.
-  static const int candidateDisplayLimit = 16;
+  /// Absolute path to the VVPAT symbol images directory.
+  /// Leave empty to let the app search the executable's directory.
+  static const String symbolImagesDir = '';
 
-  /// Candidates per column (left/right within a panel).
-  static const int candidatesPerColumn = 8;
-
-  // ── Header Display ────────────────────────────────────────────────────────
+  // ── Header Display ───────────────────────────────────────────
   static const String defaultAcNumber = '001';
   static const String defaultPcNumber = '001';
 }

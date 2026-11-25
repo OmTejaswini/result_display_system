@@ -1,20 +1,14 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'dart:async';
-import 'dart:collection';
 import 'dart:io';
-import 'dart:typed_data';
 import '../app_config.dart';
 import '../database/database.dart';
+import '../services/cu_connection_service.dart';
+import '../services/constituency_service.dart';
 import 'package:intl/intl.dart';
 import 'package:csv/csv.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
-
-class _LiveItem {
-  final String primary; // big top text
-  final String? secondary; // optional sub-text (votes)
-  const _LiveItem(this.primary, [this.secondary]);
-}
 
 class CountingScreen extends StatefulWidget {
   const CountingScreen({super.key});
@@ -26,66 +20,36 @@ class CountingScreen extends StatefulWidget {
 class _CountingScreenState extends State<CountingScreen> {
   final AppDatabase _database = AppDatabase();
 
-  // ── CU TCP socket ─────────────────────────────────────────────────────────
-  Socket? _cuSocket;
-  StreamSubscription<Uint8List>? _cuSocketSub;
-  String _receiveBuffer = '';
+  // ── CU services (one per CU) ───────────────────────────────────────────────
+  late final List<CuConnectionService> _cuServices;
+  final List<StreamSubscription<CuEvent>> _cuSubs = [];
 
-  // ── CU connection / identity ──────────────────────────────────────────────
-  String? _cuId; // Currently receiving CU serial/id
-  String? _cuIp;
-  bool _cuConnected = false;
+  // ── Per-CU state (index 0..3 for CU-01..CU-04) ────────────────────────────
+  final List<Map<String, int>> _cuVotes = [{}, {}, {}, {}];
+  final List<List<String>> _cuLiveLines = [[], [], [], []];
+  final List<String?> _cuCurrentCandidate = [null, null, null, null];
+  final List<int?> _cuCurrentVotes = [null, null, null, null];
+  final List<bool> _cuConnected = [false, false, false, false];
+  final List<String?> _cuSlnum = [null, null, null, null];
+  final List<List<String>> _cuPreDataLines = [[], [], [], []];
+  final List<int> _cuTotalPolled = [0, 0, 0, 0];
+  final List<int> _cuCandidateCount = [0, 0, 0, 0];
 
-  // ── CU reconnect tracking: cuSerialId -> whether it is currently receiving ─
-  final Map<String, bool> _cuReceiving = {};
+  // ── Cumulative (from DB) ───────────────────────────────────────────────────
+  Map<String, int> _cumulativeData = {};
+  List<String> _candidateOrder = [];
 
-  // ── Current CU info (received with SLNUM and pre-data lines) ─────────────
-  String? _currentCuSerial;
-  DateTime? _currentCuConnectedAt;
-  String? _currentCuPollDate; // from POLLDATE line if present
-  String? _currentCuConstituency; // from CONST/AC line if present
-  String? _currentCuBoothNo; // from BOOTH line if present
-  bool _currentCuDataComplete = false; // true after END received
-  bool _waitingForNextCu = false;
-  bool _requestingNextCu = false;
+  // ── Candidates from Constituency.dat ──────────────────────────────────────
+  List<CandidateInfo> _constituencyCandidates = [];
 
-  // ── Live display data ─────────────────────────────────────────────────────
-  // Left panel: all candidates received from the current CU, in the exact
-  // order in which the CU sent them.
-  final Map<String, int> _currentCuLiveVotes = {};
-  final List<String> _candidateNames = [];
-  final Map<String, int> _cumulativeData = {};
-
-  // Right panel: only the candidate currently being received.
-  String? _currentCandidateName;
-  int? _currentCandidateVotes;
-
-  final List<String> _currentCuPreDataLines = [];
-  int _currentCuCandidatesCount = 0;
-  int _currentCuTotalPolledVotes = 0;
-  bool _currentCuTotalPolledCounted = false;
+  // ── Total polled (sum of all CUs) ─────────────────────────────────────────
   int _totalPolledVotes = 0;
-
-  // ── Right-panel live item queue ───────────────────────────────────────────
-  final Queue<_LiveItem> _liveDisplayQueue = Queue();
-  _LiveItem? _currentLiveItem;
-  Timer? _liveDisplayTimer;
-
-  // Keep socket lines strictly ordered so DB writes/cumulative reads cannot race.
-  Future<void> _lineProcessing = Future<void>.value();
-
-  // ── Auto-scroll ───────────────────────────────────────────────────────────
-  DateTime? _lastDataReceivedTime;
 
   // ── Header ────────────────────────────────────────────────────────────────
   String _acAsNumber = AppConfig.defaultAcNumber;
   String _pcNumber = AppConfig.defaultPcNumber;
 
-  // ── Round state (kept for DB compatibility) ───────────────────────────────
-  int _pendingRound = 0;
-  int _receivingRound = 0;
-
-  // ── Theme (unchanged) ─────────────────────────────────────────────────────
+  // ── Theme ─────────────────────────────────────────────────────────────────
   static const Color _primary = Color(0xFF1A1A42);
   static const Color _primaryLight = Color(0xFF3D3D7A);
   static const Color _primaryDark = Color(0xFF12122E);
@@ -110,49 +74,44 @@ class _CountingScreenState extends State<CountingScreen> {
   @override
   void initState() {
     super.initState();
-    // Restore the cumulative table before opening the CU socket so the table
-    // is already populated when live data starts arriving.
+
+    // Create one CuConnectionService per CU.
+    _cuServices = List.generate(4, (i) {
+      return CuConnectionService(
+        cuId: 'CU-0${i + 1}',
+        cuIp: AppConfig.cuHosts[i],
+        cuPort: AppConfig.cuPort,
+        connectTimeout: Duration(seconds: AppConfig.cuConnectTimeoutSeconds),
+        reconnectInterval: Duration(
+          seconds: AppConfig.cuReconnectIntervalSeconds,
+        ),
+      );
+    });
+
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _loadPersistedState();
+      await _loadConstituencyCandidates();
       if (mounted) {
-        await _connectToCu();
+        _startAllCuServices();
       }
     });
   }
 
   Future<void> _loadPersistedState() async {
     try {
-      final state = await _database.getOrCreateAppState();
-      final highestStored = await _database.getHighestStoredRound();
-      final pending = state.pendingRound.clamp(0, highestStored).toInt();
-      if (!mounted) return;
-      // Restore the cumulative table immediately when the screen opens.
-      // The current-CU column is intentionally initialized to zero because
-      // no new CU data has been received in this session yet.
       Map<String, int> cumulative = {};
       try {
         cumulative = await _database.getCumulativeResults();
       } catch (e) {
         debugPrint('Initial cumulative load error: $e');
       }
-
       if (!mounted) return;
       setState(() {
-        _pendingRound = pending;
-        _receivingRound = pending + 1;
-        _cumulativeData
-          ..clear()
-          ..addAll(cumulative);
-
-        // Restore the candidate list so the table is visible immediately.
-        // Map insertion order is retained; live CU data can extend it later
-        // in the exact order received.
-        _candidateNames
-          ..clear()
-          ..addAll(cumulative.keys);
-
-        for (final candidate in _candidateNames) {
-          _currentCuLiveVotes[candidate] = 0;
+        _cumulativeData = Map.from(cumulative);
+        for (final key in cumulative.keys) {
+          if (!_candidateOrder.contains(key)) {
+            _candidateOrder.add(key);
+          }
         }
       });
     } catch (e) {
@@ -160,388 +119,129 @@ class _CountingScreenState extends State<CountingScreen> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // CU TCP Connection
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  Future<bool> _connectToCu() async {
-    if (_cuSocket != null && _cuConnected) return true;
+  Future<void> _loadConstituencyCandidates() async {
     try {
-      await _disconnectFromCu(updateUi: false);
-      debugPrint(
-        '[CS] Connecting to CU ${AppConfig.cuHost}:${AppConfig.cuPort}...',
-      );
-      final socket = await Socket.connect(
-        AppConfig.cuHost,
-        AppConfig.cuPort,
-        timeout: Duration(seconds: AppConfig.cuConnectTimeoutSeconds),
-      );
-      _cuSocket = socket;
-      _cuIp = AppConfig.cuHost;
-      _cuConnected = true;
-      if (mounted) setState(() {});
-      _cuSocketSub = socket.listen(
-        _handleCuBytes,
-        onError: (error) {
-          debugPrint('[CS] CU socket error: $error');
-          _disconnectFromCu();
-        },
-        onDone: () {
-          debugPrint('[CS] CU disconnected.');
-          _disconnectFromCu();
-        },
-        cancelOnError: false,
-      );
-      debugPrint(
-        '[CS] Connected to CU ${AppConfig.cuHost}:${AppConfig.cuPort}',
-      );
-      try {
-        debugPrint('[CS] Sending TEXT trigger to CU...');
-        socket.write('TEXT\n');
-        await socket.flush();
-        debugPrint('[CS] TEXT trigger sent to CU.');
-      } catch (e) {
-        debugPrint('[CS] Failed to send TEXT trigger: $e');
-      }
-      return true;
-    } catch (e) {
-      debugPrint('[CS] CU connection failed: $e');
-      _cuSocket = null;
-      _cuConnected = false;
-      if (mounted) setState(() {});
-      return false;
-    }
-  }
-
-  Future<void> _disconnectFromCu({bool updateUi = true}) async {
-    await _cuSocketSub?.cancel();
-    _cuSocketSub = null;
-    try {
-      await _cuSocket?.close();
-    } catch (_) {}
-    _cuSocket = null;
-    _cuConnected = false;
-    if (updateUi && mounted) setState(() {});
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // CU data parsing
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  void _handleCuBytes(Uint8List bytes) {
-    _receiveBuffer += String.fromCharCodes(bytes);
-    final lines = _receiveBuffer.split('\n');
-    _receiveBuffer = lines.removeLast();
-    for (final rawLine in lines) {
-      final line = rawLine.trim();
-      if (line.isEmpty) continue;
-
-      _lineProcessing = _lineProcessing.then<void>((_) => _handleCuLine(line));
-    }
-  }
-
-  Future<void> _handleCuLine(String line) async {
-    debugPrint('[CS] CU -> $line');
-    final receivedAt = DateTime.now();
-    final parts = line.split(',');
-    final wsParts = line.split(RegExp(r'\s+'));
-
-    // ── END ──────────────────────────────────────────────────────────────────
-    if (line.toUpperCase().startsWith('END')) {
-      if (_receivingRound <= 0) return;
-
-      if (_receivingRound > _pendingRound) {
-        final newPending = _receivingRound;
-
-        if (mounted) {
-          setState(() {
-            _pendingRound = newPending;
-            _currentCuDataComplete = true;
-            _waitingForNextCu = true;
-            _requestingNextCu = false;
-          });
-        }
-
-        try {
-          await _database.updateAppState(
-            pendingRound: newPending,
-            displayedRound: newPending,
-          );
-        } catch (e) {
-          debugPrint('DB state update error: $e');
-        }
-
-        debugPrint('Round $newPending received and displayed live.');
-      }
-
-      _receivingRound = _pendingRound + 1;
-      // Mark the CU as having cleanly finished.
-      if (_cuId != null) _cuReceiving.remove(_cuId);
-      return;
-    }
-
-    final upperLine = line.toUpperCase();
-    if (upperLine.startsWith('POLLRESULT,') ||
-        upperLine.startsWith('PST') ||
-        upperLine.startsWith('PET') ||
-        upperLine.startsWith('CANDIDATES,') ||
-        upperLine.startsWith('TOTALPOLLED,')) {
-      if (upperLine.startsWith('CANDIDATES,')) {
-        final count = int.tryParse(parts.length > 1 ? parts[1].trim() : '');
-        if (count != null) _currentCuCandidatesCount = count;
-      }
-      if (upperLine.startsWith('TOTALPOLLED,')) {
-        final rawVotes = parts.length > 1 ? parts[1].trim() : '';
-        final parsedVotes = int.tryParse(
-          rawVotes.replaceFirst(RegExp(r'^VOTES-', caseSensitive: false), ''),
-        );
-        if (parsedVotes != null) {
-          _currentCuTotalPolledVotes = parsedVotes;
-          if (!_currentCuTotalPolledCounted) {
-            _totalPolledVotes += parsedVotes;
-            _currentCuTotalPolledCounted = true;
-          }
-        }
-      }
-      if (mounted) {
-        setState(() => _currentCuPreDataLines.add(line));
-        _enqueueLiveItem(line);
-      }
-      return;
-    }
-
-    String type = '';
-    String key = '';
-    int votes = 0;
-
-    if (parts.length >= 2) {
-      type = parts[0].trim().toUpperCase();
-      key = parts[1].trim();
-
-      if (type.startsWith('CAND-')) {
-        key = type; // Keep full CAND-XX key
-        if (parts.length >= 3) {
-          votes = int.tryParse(parts[2].trim()) ?? 0;
-        } else {
-          final vm = RegExp(
-            r'^VOTES-(\d+)$',
-            caseSensitive: false,
-          ).firstMatch(parts[1].trim());
-          votes = vm == null ? 0 : int.parse(vm.group(1)!);
-        }
-        type = 'CAND';
-      }
-    } else if (wsParts.length >= 2) {
-      type = wsParts[0].trim().toUpperCase();
-      key = wsParts[1].trim();
-      if (type.startsWith('CAND')) {
-        votes =
-            int.tryParse(wsParts.length >= 3 ? wsParts[2].trim() : '0') ?? 0;
-        type = 'CAND';
-      }
-    }
-
-    // ── Pre-data: POLLDATE ────────────────────────────────────────────────
-    if (type == 'POLLDATE') {
-      if (mounted) {
-        setState(() {
-          _currentCuPollDate = key.isNotEmpty ? key : null;
-          _currentCuPreDataLines.add(line);
-        });
-        _enqueueLiveItem(line);
-      }
-      return;
-    }
-
-    // ── Pre-data: CONSTITUENCY / AC ────────────────────────────────────────
-    if (type == 'CONST' || type == 'AC' || type == 'CONSTITUENCY') {
-      if (mounted) {
-        setState(() {
-          _currentCuConstituency = key.isNotEmpty ? key : null;
-          _currentCuPreDataLines.add(line);
-        });
-        _enqueueLiveItem(line);
-      }
-      return;
-    }
-
-    // ── Pre-data: BOOTH ────────────────────────────────────────────────────
-    if (type == 'BOOTH') {
-      if (mounted) {
-        setState(() {
-          _currentCuBoothNo = key.isNotEmpty ? key : null;
-          _currentCuPreDataLines.add(line);
-        });
-        _enqueueLiveItem(line);
-      }
-      return;
-    }
-
-    // ── SLNUM (CU serial / reconnect detection) ────────────────────────────
-    if (type == 'SLNUM') {
-      if (key.isEmpty) return;
-      final nextRound = _pendingRound + 1;
-
-      // Reconnect detection: if this CU was already mid-transmission,
-      // clear the in-progress UI state for the new transmission.
-      final wasReceiving = _cuReceiving[key] == true;
-      if (wasReceiving) {
-        debugPrint('[CS] CU $key reconnected — clearing in-progress UI data.');
-      }
-
-      _cuReceiving[key] = true;
-      _receivingRound = nextRound;
-
-      if (mounted) {
-        setState(() {
-          _cuId = key;
-          _cuIp ??= AppConfig.cuHost;
-          _currentCuSerial = key;
-          _currentCuConnectedAt = receivedAt;
-          _currentCuDataComplete = false;
-          _currentCuPollDate = null;
-          _currentCuConstituency = null;
-          _currentCuBoothNo = null;
-          _currentCuCandidatesCount = 0;
-          _currentCuTotalPolledVotes = 0;
-          _currentCuTotalPolledCounted = false;
-
-          // A new CU starts with the current-CU column at zero.
-          // Candidate names and cumulative values are intentionally retained.
-          for (final candidate in _candidateNames) {
-            _currentCuLiveVotes[candidate] = 0;
-          }
-          _currentCandidateName = null;
-          _currentCandidateVotes = null;
-          _currentCuDataComplete = false;
-          _waitingForNextCu = false;
-          _requestingNextCu = false;
-          // Reset live display queue for new CU session.
-          _liveDisplayQueue.clear();
-          _currentLiveItem = null;
-          _liveDisplayTimer?.cancel();
-          _liveDisplayTimer = null;
-          _currentCuPreDataLines.clear();
-        });
-        _enqueueLiveItem(line);
-      }
-
-      debugPrint(
-        'SLNUM: $key -> receiving round $nextRound (reconnect: $wasReceiving)',
-      );
-      return;
-    }
-
-    // ── CAND ──────────────────────────────────────────────────────────────────
-    if (type == 'CAND') {
-      if (key.isEmpty || _receivingRound <= 0) return;
-      _lastDataReceivedTime = receivedAt;
-
-      // Persist the received result as before. The UI does not derive its
-      // display from the database; it shows the live CU transmission.
-      try {
-        await _database.upsertControlUnitResult(
-          controlUnitIp: _cuId?.isNotEmpty == true ? _cuId! : AppConfig.cuHost,
-          candidateName: key,
-          voteCount: votes,
-          receivedAt: receivedAt,
-        );
-      } catch (e) {
-        debugPrint('DB upsert error: $e');
-      }
-
-      // Read the cumulative values after the DB update. The database remains
-      // the source of truth for the cumulative column across control units.
-      Map<String, int> updatedCumulative = {};
-      try {
-        updatedCumulative = await _database.getCumulativeResults();
-      } catch (e) {
-        debugPrint('Cumulative read error: $e');
-      }
-
+      final candidates = await ConstituencyService.instance.loadCandidates();
       if (!mounted) return;
       setState(() {
-        // Preserve the exact order in which candidates arrive from the CU.
-        if (!_candidateNames.contains(key)) {
-          _candidateNames.add(key);
+        _constituencyCandidates = candidates;
+        // Prime candidate order from Constituency.dat
+        for (final c in candidates) {
+          final key = 'CAND-${c.number}';
+          if (!_candidateOrder.contains(key)) {
+            _candidateOrder.add(key);
+          }
         }
-        _currentCuLiveVotes[key] = votes;
-        if (_currentCuCandidatesCount == 0) {
-          _currentCuCandidatesCount = _candidateNames.length;
-        }
-        _cumulativeData
-          ..clear()
-          ..addAll(updatedCumulative);
-
-        // The right panel shows this candidate via the live queue.
-        _currentCandidateName = key;
-        _currentCandidateVotes = votes;
-        _currentCuDataComplete = false;
-        _waitingForNextCu = false;
       });
-      _enqueueLiveItem(key, 'VOTES-$votes');
-      return;
+    } catch (e) {
+      debugPrint('Constituency load error: $e');
+    }
+  }
+
+  void _startAllCuServices() {
+    for (int i = 0; i < 4; i++) {
+      final cuIndex = i;
+      final sub = _cuServices[cuIndex].events.listen((event) {
+        _handleCuEvent(cuIndex, event);
+      });
+      _cuSubs.add(sub);
+      _cuServices[cuIndex].start();
     }
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Request next CU
+  // CU Event Handling
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Future<void> _requestNextCu() async {
-    if (!_cuConnected ||
-        _cuSocket == null ||
-        !_currentCuDataComplete ||
-        _requestingNextCu) {
-      return;
+  void _handleCuEvent(int cuIndex, CuEvent event) {
+    switch (event.type) {
+      case CuEventType.connected:
+        if (mounted) {
+          setState(() => _cuConnected[cuIndex] = true);
+        }
+        break;
+
+      case CuEventType.disconnected:
+        if (mounted) {
+          setState(() => _cuConnected[cuIndex] = false);
+        }
+        break;
+
+      case CuEventType.preData:
+        if (!mounted) return;
+        setState(() {
+          _cuPreDataLines[cuIndex].add(event.raw);
+          if (event.slnum != null && event.slnum!.isNotEmpty) {
+            _cuSlnum[cuIndex] = event.slnum;
+            // Reset per-CU display state on new SLNUM
+            _cuCurrentCandidate[cuIndex] = null;
+            _cuCurrentVotes[cuIndex] = null;
+            _cuVotes[cuIndex].clear();
+          }
+          if (event.totalPolled != null) {
+            _cuTotalPolled[cuIndex] = event.totalPolled!;
+            _totalPolledVotes = _cuTotalPolled.fold(0, (a, b) => a + b);
+          }
+          if (event.candidateCount != null) {
+            _cuCandidateCount[cuIndex] = event.candidateCount!;
+          }
+        });
+        break;
+
+      case CuEventType.candidate:
+        _handleCandidateEvent(cuIndex, event);
+        break;
+
+      case CuEventType.end:
+        // CU is done — nothing special needed in multi-CU mode
+        if (mounted) {
+          setState(() {
+            // Keep displaying last candidate, just note completion via livelines
+            _cuLiveLines[cuIndex].add('END');
+          });
+        }
+        break;
     }
+  }
 
-    // Do not allow another TEXT trigger until the previous request has started.
-    setState(() {
-      _requestingNextCu = true;
-      _currentCuDataComplete = false;
-      _waitingForNextCu = false;
-      _currentCandidateName = null;
-      _currentCandidateVotes = null;
-      _currentCuPreDataLines.clear();
-      _currentCuCandidatesCount = 0;
-      _currentCuTotalPolledVotes = 0;
-      _currentCuTotalPolledCounted = false;
-
-      // Reset ONLY the current-CU column. Cumulative values stay untouched.
-      for (final candidate in _candidateNames) {
-        _currentCuLiveVotes[candidate] = 0;
-      }
-    });
+  Future<void> _handleCandidateEvent(int cuIndex, CuEvent event) async {
+    if (event.candKey == null) return;
+    final key = event.candKey!;
+    final votes = event.candVotes ?? 0;
+    final cuIp = AppConfig.cuHosts[cuIndex];
+    final slnum = _cuSlnum[cuIndex] ?? '';
+    final msgId = '$cuIp|$slnum|$key|$votes';
 
     try {
-      debugPrint('[CS] Requesting next CU with TEXT trigger...');
-      _cuSocket!.write('TEXT\n');
-      await _cuSocket!.flush();
-      debugPrint('[CS] Next-CU TEXT trigger sent.');
+      await _database.upsertControlUnitResult(
+        controlUnitIp: cuIp,
+        candidateName: key,
+        voteCount: votes,
+        messageId: msgId,
+      );
     } catch (e) {
-      debugPrint('[CS] Failed to request next CU: $e');
-      if (mounted) {
-        setState(() {
-          _requestingNextCu = false;
-          _currentCuDataComplete = true;
-          _waitingForNextCu = true;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Failed to request next CU: $e',
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            backgroundColor: _error,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-          ),
-        );
-      }
+      debugPrint('DB upsert error (CU-0${cuIndex + 1}): $e');
     }
+
+    Map<String, int> updatedCumulative = {};
+    try {
+      updatedCumulative = await _database.getCumulativeResults();
+    } catch (e) {
+      debugPrint('Cumulative read error: $e');
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _cuVotes[cuIndex][key] = votes;
+      _cuCurrentCandidate[cuIndex] = key;
+      _cuCurrentVotes[cuIndex] = votes;
+      _cumulativeData = updatedCumulative;
+
+      // Update candidate order
+      if (!_candidateOrder.contains(key)) {
+        _candidateOrder.add(key);
+      }
+    });
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -675,38 +375,21 @@ class _CountingScreenState extends State<CountingScreen> {
       await _database.hardReset();
       if (!mounted) return;
       setState(() {
-        _pendingRound = 0;
-        _receivingRound = 1;
-        _currentCuLiveVotes.clear();
-        _candidateNames.clear();
+        for (int i = 0; i < 4; i++) {
+          _cuVotes[i].clear();
+          _cuLiveLines[i].clear();
+          _cuCurrentCandidate[i] = null;
+          _cuCurrentVotes[i] = null;
+          _cuSlnum[i] = null;
+          _cuPreDataLines[i].clear();
+          _cuTotalPolled[i] = 0;
+          _cuCandidateCount[i] = 0;
+        }
         _cumulativeData.clear();
-        _currentCandidateName = null;
-        _currentCandidateVotes = null;
-        _currentCuPreDataLines.clear();
-        _currentCuCandidatesCount = 0;
-        _currentCuTotalPolledVotes = 0;
-        _currentCuTotalPolledCounted = false;
+        _candidateOrder.clear();
         _totalPolledVotes = 0;
-        _cuId = null;
-        _cuIp = null;
-        _currentCuSerial = null;
-        _currentCuConnectedAt = null;
-        _currentCuPollDate = null;
-        _currentCuConstituency = null;
-        _currentCuBoothNo = null;
-        _currentCuDataComplete = false;
-        _waitingForNextCu = false;
-        _requestingNextCu = false;
-        _cuConnected = false;
-        _lastDataReceivedTime = null;
-        _cuReceiving.clear();
       });
-      _receiveBuffer = '';
-
-      // Hard reset must return to the counting-screen selection page.
-      // The CountingScreen is intentionally disposed here. When the user
-      // selects it again, initState() creates a fresh socket and sends TEXT.
-      await _disconnectFromCu(updateUi: false);
+      ConstituencyService.instance.clearCache();
       if (mounted) {
         Navigator.of(context).pop();
       }
@@ -1065,34 +748,35 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  void _enqueueLiveItem(String primary, [String? secondary]) {
-    if (!mounted) return;
-    _liveDisplayQueue.add(_LiveItem(primary, secondary));
-    // Start advancing only when the timer is idle.
-    if (_liveDisplayTimer == null || !_liveDisplayTimer!.isActive) {
-      _advanceLiveDisplay();
-    }
-  }
-
-  void _advanceLiveDisplay() {
-    _liveDisplayTimer?.cancel();
-    if (!mounted) return;
-    if (_liveDisplayQueue.isNotEmpty) {
-      setState(() => _currentLiveItem = _liveDisplayQueue.removeFirst());
-      // Show each item for 2.5 seconds then move to the next.
-      _liveDisplayTimer = Timer(
-        const Duration(milliseconds: 2500),
-        _advanceLiveDisplay,
-      );
-    }
-    // If queue is empty the last item stays visible — no clearing.
+  Widget _buildEmptyState(String message, IconData icon) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 36, color: _textMuted.withOpacity(0.5)),
+          const SizedBox(height: 12),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 14,
+              color: _textMuted,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   void dispose() {
-    _liveDisplayTimer?.cancel();
-    _cuSocketSub?.cancel();
-    _cuSocket?.destroy();
+    for (final sub in _cuSubs) {
+      sub.cancel();
+    }
+    for (final svc in _cuServices) {
+      svc.dispose();
+    }
     _database.close();
     super.dispose();
   }
@@ -1125,6 +809,7 @@ class _CountingScreenState extends State<CountingScreen> {
   // ═══════════════════════════════════════════════════════════════════════════
 
   Widget _buildHeaderPanel() {
+    final anyConnected = _cuConnected.any((c) => c);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       decoration: BoxDecoration(
@@ -1154,7 +839,7 @@ class _CountingScreenState extends State<CountingScreen> {
             ),
           ),
           const SizedBox(width: 12),
-          // LIVE/OFFLINE indicator
+          // Overall LIVE/OFFLINE indicator
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
@@ -1169,11 +854,11 @@ class _CountingScreenState extends State<CountingScreen> {
                   width: 7,
                   height: 7,
                   decoration: BoxDecoration(
-                    color: _cuConnected ? _success : _error,
+                    color: anyConnected ? _success : _error,
                     shape: BoxShape.circle,
                     boxShadow: [
                       BoxShadow(
-                        color: (_cuConnected ? _success : _error).withOpacity(
+                        color: (anyConnected ? _success : _error).withOpacity(
                           0.6,
                         ),
                         blurRadius: 5,
@@ -1184,18 +869,21 @@ class _CountingScreenState extends State<CountingScreen> {
                 ),
                 const SizedBox(width: 5),
                 Text(
-                  _cuConnected ? 'LIVE' : 'OFFLINE',
+                  anyConnected ? 'LIVE' : 'OFFLINE',
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w800,
-                    color: _cuConnected ? _success : _error,
+                    color: anyConnected ? _success : _error,
                     letterSpacing: 0.5,
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 20),
+          const SizedBox(width: 12),
+          // Per-CU connection indicators
+          ...List.generate(4, (i) => _buildCuIndicator(i)),
+          const SizedBox(width: 8),
           Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
           const SizedBox(width: 16),
           _buildLabeledValue('AC/AS No.', _acAsNumber),
@@ -1204,23 +892,10 @@ class _CountingScreenState extends State<CountingScreen> {
           const SizedBox(width: 16),
           _buildLabeledValue('PC No.', _pcNumber),
           const Spacer(),
-          if (_currentCuSerial != null) ...[
-            _buildStatChip('CU', _currentCuSerial!),
-            const SizedBox(width: 8),
-          ],
           _buildStatChip('Total Polled Votes', '$_totalPolledVotes'),
           const SizedBox(width: 8),
           Container(width: 1, height: 36, color: _white.withOpacity(0.2)),
           const SizedBox(width: 12),
-          if (_currentCuDataComplete) ...[
-            _buildActionButton(
-              'Receive Next CU Data',
-              Icons.skip_next_rounded,
-              _requestNextCu,
-              color: _primaryLight.withOpacity(0.85),
-            ),
-            const SizedBox(width: 8),
-          ],
           _buildActionButton(
             'Hard Reset',
             Icons.restart_alt_rounded,
@@ -1230,6 +905,50 @@ class _CountingScreenState extends State<CountingScreen> {
           const SizedBox(width: 8),
           _buildIconButton(Icons.download_rounded, _handleExportData),
         ],
+      ),
+    );
+  }
+
+  Widget _buildCuIndicator(int cuIndex) {
+    final connected = _cuConnected[cuIndex];
+    return Padding(
+      padding: const EdgeInsets.only(left: 6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: connected
+              ? _success.withOpacity(0.18)
+              : _white.withOpacity(0.08),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: connected
+                ? _success.withOpacity(0.5)
+                : _white.withOpacity(0.2),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: connected ? _success : _textMuted,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              'CU-0${cuIndex + 1}',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: connected ? _success : _white.withOpacity(0.5),
+                letterSpacing: 0.3,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1358,57 +1077,77 @@ class _CountingScreenState extends State<CountingScreen> {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Main content — 50/50 split
+  // Main content — 50/50 split with LayoutBuilder
   // ═══════════════════════════════════════════════════════════════════════════
 
   Widget _buildMainContent() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: _buildCandidateListCard(),
-          ),
-        ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: _buildCuResultCard(),
-          ),
-        ),
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availableHeight = constraints.maxHeight;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // LEFT HALF
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Column(
+                  children: [
+                    // TOP-LEFT: Candidate Information
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: _buildCandidateInfoPanel(availableHeight),
+                      ),
+                    ),
+                    // BOTTOM-LEFT: Cumulative Results
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: _buildCumulativeResultsPanel(availableHeight),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // RIGHT HALF: 2×2 CU grid
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: _buildCuGrid(availableHeight),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // LEFT panel: all candidates received from the CU, in CU transmission order
+  // TOP-LEFT: Candidate Information Panel
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Widget _buildCandidateListCard() {
+  Widget _buildCandidateInfoPanel(double availableHeight) {
+    final fontSize = (availableHeight * 0.015).clamp(10.0, 14.0);
     return Container(
       decoration: BoxDecoration(
         color: _bgCard,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _primary, width: 2.5),
+        border: Border.all(color: _primary, width: 2),
         boxShadow: [
           BoxShadow(
-            color: _primary.withOpacity(0.15),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
-            spreadRadius: 2,
-          ),
-          BoxShadow(
-            color: Colors.black.withOpacity(0.08),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
+            color: _primary.withOpacity(0.12),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
           ),
         ],
       ),
       child: Column(
         children: [
+          // Header bar
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             decoration: const BoxDecoration(
               color: _primary,
               borderRadius: BorderRadius.only(
@@ -1417,33 +1156,34 @@ class _CountingScreenState extends State<CountingScreen> {
               ),
             ),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
               children: [
+                const Icon(Icons.how_to_vote_rounded, size: 15, color: _white),
+                const SizedBox(width: 7),
                 const Text(
-                  'Candidate Results',
+                  'Candidate Information',
                   style: TextStyle(
-                    fontSize: 14,
+                    fontSize: 13,
                     fontWeight: FontWeight.w700,
                     color: _white,
                     letterSpacing: 0.2,
                   ),
                 ),
-                if (_currentCuSerial != null) ...[
-                  const SizedBox(width: 8),
+                if (_constituencyCandidates.isNotEmpty) ...[
+                  const Spacer(),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 3,
+                      horizontal: 8,
+                      vertical: 2,
                     ),
                     decoration: BoxDecoration(
                       color: _white.withOpacity(0.15),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      'CU: $_currentCuSerial',
+                      '${_constituencyCandidates.length} candidates',
                       style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
                         color: _white,
                       ),
                     ),
@@ -1452,54 +1192,193 @@ class _CountingScreenState extends State<CountingScreen> {
               ],
             ),
           ),
+          // Body
+          Expanded(
+            child: _constituencyCandidates.isEmpty
+                ? _buildEmptyState(
+                    'Waiting for Constituency data...',
+                    Icons.hourglass_empty_rounded,
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 4,
+                      horizontal: 8,
+                    ),
+                    itemCount: _constituencyCandidates.length,
+                    itemBuilder: (context, index) {
+                      final c = _constituencyCandidates[index];
+                      return _buildCandidateInfoRow(c, index, fontSize);
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCandidateInfoRow(
+    CandidateInfo candidate,
+    int index,
+    double fontSize,
+  ) {
+    Widget symbolWidget;
+    if (candidate.symbolPath.isNotEmpty) {
+      try {
+        symbolWidget = ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: Image.file(
+            File(candidate.symbolPath),
+            width: 36,
+            height: 36,
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => const Icon(
+              Icons.image_not_supported_rounded,
+              size: 28,
+              color: _textMuted,
+            ),
+          ),
+        );
+      } catch (_) {
+        symbolWidget = const Icon(
+          Icons.image_not_supported_rounded,
+          size: 28,
+          color: _textMuted,
+        );
+      }
+    } else {
+      symbolWidget = const Icon(
+        Icons.how_to_vote_outlined,
+        size: 28,
+        color: _textMuted,
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: index.isEven ? _bgCardAlt.withOpacity(0.6) : Colors.transparent,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            width: 28,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              '${candidate.number}',
+              style: TextStyle(
+                fontSize: fontSize,
+                fontWeight: FontWeight.w800,
+                color: _primary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          symbolWidget,
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              candidate.name,
+              style: TextStyle(
+                fontSize: fontSize,
+                fontWeight: FontWeight.w600,
+                color: _textPrimary,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // BOTTOM-LEFT: Cumulative Results Table
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  Widget _buildCumulativeResultsPanel(double availableHeight) {
+    final rowHeight = (availableHeight * 0.03).clamp(28.0, 42.0);
+
+    // Build ordered candidate list
+    final List<String> orderedKeys = [];
+    // First add from constituency (using CAND-X key ordering)
+    for (final c in _constituencyCandidates) {
+      final key = 'CAND-${c.number}';
+      if (!orderedKeys.contains(key)) orderedKeys.add(key);
+    }
+    // Then add any from _candidateOrder that aren't already included
+    for (final key in _candidateOrder) {
+      if (!orderedKeys.contains(key)) orderedKeys.add(key);
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _primaryLight, width: 2),
+        boxShadow: [
+          BoxShadow(
+            color: _primary.withOpacity(0.10),
+            blurRadius: 14,
+            offset: const Offset(0, 5),
+          ),
+        ],
+      ),
+      child: Column(
+        children: [
+          // Header bar
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: const BoxDecoration(
+              color: _primaryLight,
+              borderRadius: BorderRadius.only(
+                topLeft: Radius.circular(9),
+                topRight: Radius.circular(9),
+              ),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.bar_chart_rounded, size: 15, color: _white),
+                SizedBox(width: 7),
+                Text(
+                  'Cumulative Results',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: _white,
+                    letterSpacing: 0.2,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          // Table header row
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: const BoxDecoration(
               color: _headerLight,
               border: Border(bottom: BorderSide(color: _border, width: 1)),
             ),
-            child: Row(
+            child: const Row(
               children: [
-                const SizedBox(
-                  width: 40,
+                SizedBox(
+                  width: 90,
                   child: Text(
-                    '#',
+                    'CANDIDATE',
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 11,
                       fontWeight: FontWeight.w700,
                       color: _primary,
                     ),
                   ),
                 ),
-                const Expanded(
+                Expanded(
                   child: Text(
-                    'Candidate',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: _primary,
-                    ),
-                  ),
-                ),
-                const SizedBox(
-                  width: 110,
-                  child: Text(
-                    'Current CU',
+                    'VOTE',
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: _primary,
-                    ),
-                  ),
-                ),
-                const SizedBox(
-                  width: 130,
-                  child: Text(
-                    'Cumulative',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 11,
                       fontWeight: FontWeight.w700,
                       color: _primary,
                     ),
@@ -1508,25 +1387,28 @@ class _CountingScreenState extends State<CountingScreen> {
               ],
             ),
           ),
+          // Table rows
           Expanded(
-            child: _candidateNames.isEmpty
+            child: orderedKeys.isEmpty
                 ? _buildEmptyState(
-                    'Waiting for CU data...',
+                    'No results yet...',
                     Icons.hourglass_empty_rounded,
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 4,
-                      horizontal: 8,
-                    ),
-                    itemCount: _candidateNames.length,
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    itemCount: orderedKeys.length,
                     itemBuilder: (context, index) {
-                      final name = _candidateNames[index];
-                      return _buildCandidateListRow(
-                        name,
-                        _currentCuLiveVotes[name] ?? 0,
-                        _cumulativeData[name] ?? 0,
+                      final key = orderedKeys[index];
+                      // Extract number from CAND-X
+                      final numStr = key.startsWith('CAND-')
+                          ? key.substring(5)
+                          : key;
+                      final votes = _cumulativeData[key] ?? 0;
+                      return _buildCumulativeRow(
+                        numStr,
+                        votes,
                         index,
+                        rowHeight,
                       );
                     },
                   ),
@@ -1536,85 +1418,49 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  Widget _buildCandidateListRow(
-    String name,
-    int currentVotes,
-    int cumulativeVotes,
+  Widget _buildCumulativeRow(
+    String candNum,
+    int votes,
     int index,
+    double rowHeight,
   ) {
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 3),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+      height: rowHeight,
+      margin: const EdgeInsets.symmetric(vertical: 1, horizontal: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
-        color: index.isEven ? _bgCardAlt.withOpacity(0.6) : Colors.transparent,
-        borderRadius: BorderRadius.circular(6),
+        color: index.isEven ? _bgCardAlt.withOpacity(0.5) : Colors.transparent,
+        borderRadius: BorderRadius.circular(5),
       ),
       child: Row(
         children: [
           SizedBox(
-            width: 40,
+            width: 90,
             child: Text(
-              '${index + 1}.',
+              candNum,
               style: const TextStyle(
-                fontSize: 13,
+                fontSize: 14,
                 fontWeight: FontWeight.w700,
-                color: _textMuted,
+                color: _textPrimary,
               ),
             ),
           ),
           Expanded(
-            child: Text(
-              name,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: _textPrimary,
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          SizedBox(
-            width: 110,
             child: Center(
               child: Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
-                  vertical: 6,
+                  vertical: 3,
                 ),
                 decoration: BoxDecoration(
-                  color: _primary.withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(8),
+                  color: _primary.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
-                  '$currentVotes',
+                  '$votes',
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w900,
-                    color: _primary,
-                  ),
-                ),
-              ),
-            ),
-          ),
-          SizedBox(
-            width: 130,
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: _primaryLight.withOpacity(0.10),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: _primaryLight.withOpacity(0.22)),
-                ),
-                child: Text(
-                  '$cumulativeVotes',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 17,
+                    fontSize: 15,
                     fontWeight: FontWeight.w900,
                     color: _primary,
                   ),
@@ -1628,35 +1474,87 @@ class _CountingScreenState extends State<CountingScreen> {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // RIGHT panel: ONLY the candidate currently being received
+  // RIGHT HALF: 2×2 CU Grid
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Widget _buildCuResultCard() {
+  Widget _buildCuGrid(double availableHeight) {
+    return Column(
+      children: [
+        Expanded(
+          child: Row(
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 4, bottom: 4),
+                  child: _buildCuPanel(0, 'CU-01', availableHeight),
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 4, bottom: 4),
+                  child: _buildCuPanel(1, 'CU-02', availableHeight),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Row(
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 4, top: 4),
+                  child: _buildCuPanel(2, 'CU-03', availableHeight),
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 4, top: 4),
+                  child: _buildCuPanel(3, 'CU-04', availableHeight),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCuPanel(int cuIndex, String label, double availableHeight) {
+    final connected = _cuConnected[cuIndex];
+    final candKey = _cuCurrentCandidate[cuIndex];
+    final votes = _cuCurrentVotes[cuIndex];
+    final preLines = _cuPreDataLines[cuIndex];
+
+    final candFontSize = (availableHeight * 0.055).clamp(28.0, 52.0);
+    final votesFontSize = (availableHeight * 0.045).clamp(24.0, 46.0);
+
     return Container(
       decoration: BoxDecoration(
         color: _bgCard,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: _cuConnected ? _primary.withOpacity(0.6) : _border,
-          width: _cuConnected ? 2 : 1,
+          color: connected ? _success : _border,
+          width: connected ? 2.5 : 1.5,
         ),
         boxShadow: [
           BoxShadow(
-            color: _cuConnected
-                ? _primary.withOpacity(0.12)
+            color: connected
+                ? _success.withOpacity(0.12)
                 : Colors.black.withOpacity(0.05),
-            blurRadius: 20,
-            offset: const Offset(0, 6),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // Header bar
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: _cuConnected ? _primary : _primarySoft,
+              color: connected ? _primary : _primarySoft,
               borderRadius: const BorderRadius.only(
                 topLeft: Radius.circular(9),
                 topRight: Radius.circular(9),
@@ -1666,225 +1564,147 @@ class _CountingScreenState extends State<CountingScreen> {
               children: [
                 Icon(
                   Icons.device_hub_rounded,
-                  size: 15,
-                  color: _cuConnected
-                      ? _white.withOpacity(0.8)
-                      : _textSecondary,
+                  size: 13,
+                  color: connected ? _white.withOpacity(0.8) : _textSecondary,
                 ),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    _currentCuSerial != null
-                        ? 'Control Unit: $_currentCuSerial'
-                        : 'Control Unit: Waiting...',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: _cuConnected ? _white : _textSecondary,
-                      letterSpacing: 0.2,
-                    ),
-                    overflow: TextOverflow.ellipsis,
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: connected ? _white : _textSecondary,
+                    letterSpacing: 0.3,
                   ),
                 ),
-                if (_currentCuDataComplete)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _success.withOpacity(0.25),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Text(
-                      'COMPLETE',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        color: _success,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
+                const Spacer(),
+                // Connection dot
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: connected ? _success : _textMuted.withOpacity(0.5),
+                    shape: BoxShape.circle,
+                    boxShadow: connected
+                        ? [
+                            BoxShadow(
+                              color: _success.withOpacity(0.6),
+                              blurRadius: 4,
+                              spreadRadius: 1,
+                            ),
+                          ]
+                        : null,
                   ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  connected ? 'Connected' : 'Disconnected',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: connected ? _success : _textMuted.withOpacity(0.7),
+                  ),
+                ),
               ],
             ),
           ),
+          // Body
           Expanded(
-            child: _currentLiveItem == null
-                ? _buildWaitingState()
-                : _buildLiveItemDisplay(_currentLiveItem!),
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: candKey != null
+                    ? _buildCuPanelCandidateDisplay(
+                        candKey,
+                        votes,
+                        candFontSize,
+                        votesFontSize,
+                      )
+                    : preLines.isNotEmpty
+                    ? _buildCuPanelPreDataDisplay(preLines)
+                    : _buildCuPanelWaiting(connected),
+              ),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildLiveItemDisplay(_LiveItem item) {
-    final bool isVoteItem = item.secondary != null;
-
-    // Vote items already arrive as two separately styled values:
-    // candidate name on top and vote count below.
-    if (isVoteItem) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                item.primary,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 52,
-                  fontWeight: FontWeight.w900,
-                  color: _textPrimary,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              const SizedBox(height: 24),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 36,
-                  vertical: 20,
-                ),
-                decoration: BoxDecoration(
-                  color: _primary.withOpacity(0.1),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: _primary.withOpacity(0.25),
-                    width: 2,
-                  ),
-                ),
-                child: Text(
-                  item.secondary!,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 46,
-                    fontWeight: FontWeight.w900,
-                    color: _primary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    // Metadata is received in the form:
-    //   KEY,VALUE
-    //
-    // Display it as:
-    //   KEY
-    //   VALUE
-    //
-    // Both lines intentionally use exactly the same typography and alignment.
-    final commaIndex = item.primary.indexOf(',');
-    final bool hasMetadataValue =
-        commaIndex > 0 && commaIndex < item.primary.length - 1;
-
-    if (hasMetadataValue) {
-      final String topValue = item.primary.substring(0, commaIndex).trim();
-      final String bottomValue = item.primary.substring(commaIndex + 1).trim();
-
-      const metadataStyle = TextStyle(
-        fontSize: 36,
-        fontWeight: FontWeight.w900,
-        color: _textPrimary,
-        letterSpacing: 0.5,
-        height: 1.15,
-      );
-
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(topValue, textAlign: TextAlign.center, style: metadataStyle),
-              const SizedBox(height: 8),
-              Text(
-                bottomValue,
-                textAlign: TextAlign.center,
-                style: metadataStyle,
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    // Fallback for a normal single-line live item.
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24),
-        child: Text(
-          item.primary,
+  Widget _buildCuPanelCandidateDisplay(
+    String candKey,
+    int? votes,
+    double candFontSize,
+    double votesFontSize,
+  ) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Text(
+          candKey,
           textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontSize: 36,
+          style: TextStyle(
+            fontSize: candFontSize,
             fontWeight: FontWeight.w900,
             color: _textPrimary,
             letterSpacing: 0.5,
           ),
         ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+          decoration: BoxDecoration(
+            color: _primary.withOpacity(0.1),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: _primary.withOpacity(0.25), width: 2),
+          ),
+          child: Text(
+            '${votes ?? 0}',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: votesFontSize,
+              fontWeight: FontWeight.w900,
+              color: _primary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCuPanelPreDataDisplay(List<String> lines) {
+    final lastLine = lines.last;
+    return Text(
+      lastLine,
+      textAlign: TextAlign.center,
+      style: const TextStyle(
+        fontSize: 15,
+        fontWeight: FontWeight.w600,
+        color: _textSecondary,
       ),
     );
   }
 
-  Widget _buildWaitingState() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            _cuConnected
-                ? Icons.hourglass_top_rounded
-                : Icons.device_hub_rounded,
-            size: 52,
-            color: _textMuted.withOpacity(0.35),
+  Widget _buildCuPanelWaiting(bool connected) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(
+          connected ? Icons.hourglass_top_rounded : Icons.device_hub_rounded,
+          size: 36,
+          color: _textMuted.withOpacity(0.35),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          connected ? 'Waiting...' : 'Connecting...',
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 13,
+            color: _textMuted,
+            fontWeight: FontWeight.w600,
           ),
-          const SizedBox(height: 16),
-          Text(
-            _cuConnected
-                ? (_waitingForNextCu
-                      ? 'Current CU data complete. Press Receive Next CU Data.'
-                      : (_currentCuSerial != null
-                            ? 'Waiting for current CU data...'
-                            : 'Connected. Waiting for CU to send data...'))
-                : 'Connecting to CU...',
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 14,
-              color: _textMuted,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildEmptyState(String message, IconData icon) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, size: 36, color: _textMuted.withOpacity(0.5)),
-          const SizedBox(height: 12),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 14,
-              color: _textMuted,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

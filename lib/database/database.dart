@@ -34,6 +34,7 @@ class CuCandidateResults extends Table {
   TextColumn get candidateName => text()();
   IntColumn get voteCount => integer().withDefault(const Constant(0))();
   IntColumn get receivedTimestamp => integer().withDefault(const Constant(0))();
+  TextColumn get messageId => text().withDefault(const Constant(''))();
 
   @override
   List<Set<Column>> get uniqueKeys => [
@@ -80,13 +81,13 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onUpgrade: (m, from, to) async {
       // Full drop-and-recreate for any old schema version.
-      if (from < 4) {
+      if (from < 5) {
         await customStatement('DROP TABLE IF EXISTS control_unit_results');
         await customStatement('DROP TABLE IF EXISTS cu_candidate_results');
         await customStatement('DROP TABLE IF EXISTS candidate_cumulative');
@@ -174,6 +175,7 @@ class AppDatabase extends _$AppDatabase {
     required String candidateName,
     required int voteCount,
     DateTime? receivedAt,
+    String messageId = '',
   }) async {
     final now = receivedAt ?? DateTime.now();
     final nowMs = now.millisecondsSinceEpoch;
@@ -181,6 +183,16 @@ class AppDatabase extends _$AppDatabase {
     await transaction(() async {
       // 1. Ensure the CU row exists.
       final cuId = await getOrCreateControlUnit(controlUnitIp);
+
+      // 1b. If a messageId is supplied, check for a duplicate message.
+      if (messageId.isNotEmpty) {
+        final dup = await (select(cuCandidateResults)
+              ..where((t) =>
+                  t.controlUnitId.equals(cuId) &
+                  t.messageId.equals(messageId)))
+            .getSingleOrNull();
+        if (dup != null) return; // idempotent — already processed
+      }
 
       // 2. Read existing result to compute delta.
       final existing = await (select(cuCandidateResults)
@@ -199,16 +211,18 @@ class AppDatabase extends _$AppDatabase {
       // to guarantee the row is updated when the same CU+candidate already exists.
       await customInsert(
         'INSERT INTO cu_candidate_results '
-        '(control_unit_id, candidate_name, vote_count, received_timestamp) '
-        'VALUES (?, ?, ?, ?) '
+        '(control_unit_id, candidate_name, vote_count, received_timestamp, message_id) '
+        'VALUES (?, ?, ?, ?, ?) '
         'ON CONFLICT(control_unit_id, candidate_name) DO UPDATE SET '
         'vote_count = excluded.vote_count, '
-        'received_timestamp = excluded.received_timestamp',
+        'received_timestamp = excluded.received_timestamp, '
+        'message_id = excluded.message_id',
         variables: [
           Variable.withInt(cuId),
           Variable.withString(candidateName),
           Variable.withInt(voteCount),
           Variable.withInt(nowMs),
+          Variable.withString(messageId),
         ],
       );
 
