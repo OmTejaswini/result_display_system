@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:io';
 import '../app_config.dart';
@@ -212,6 +212,7 @@ class _CountingScreenState extends State<CountingScreen> {
     final slnum = _cuSlnum[cuIndex] ?? '';
     final msgId = '$cuIp|$slnum|$key|$votes';
 
+    bool dbSuccess = false;
     try {
       await _database.upsertControlUnitResult(
         controlUnitIp: cuIp,
@@ -219,15 +220,19 @@ class _CountingScreenState extends State<CountingScreen> {
         voteCount: votes,
         messageId: msgId,
       );
+      dbSuccess = true;
     } catch (e) {
       debugPrint('DB upsert error (CU-0${cuIndex + 1}): $e');
     }
 
     Map<String, int> updatedCumulative = {};
-    try {
-      updatedCumulative = await _database.getCumulativeResults();
-    } catch (e) {
-      debugPrint('Cumulative read error: $e');
+    if (dbSuccess) {
+      try {
+        updatedCumulative = await _database.getCumulativeResults();
+      } catch (e) {
+        debugPrint('Cumulative read error: $e');
+        dbSuccess = false;
+      }
     }
 
     if (!mounted) return;
@@ -235,11 +240,26 @@ class _CountingScreenState extends State<CountingScreen> {
       _cuVotes[cuIndex][key] = votes;
       _cuCurrentCandidate[cuIndex] = key;
       _cuCurrentVotes[cuIndex] = votes;
-      _cumulativeData = updatedCumulative;
 
       // Update candidate order
       if (!_candidateOrder.contains(key)) {
         _candidateOrder.add(key);
+      }
+
+      if (dbSuccess) {
+        // DB is healthy — use the authoritative DB cumulative
+        _cumulativeData = updatedCumulative;
+      } else {
+        // DB unavailable — recompute cumulative in-memory from all CU vote maps.
+        // Sum each CU's latest vote for this candidate and every other candidate
+        // seen so far, to avoid double-counting within a single CU.
+        final inMemCum = <String, int>{};
+        for (final cuVoteMap in _cuVotes) {
+          for (final entry in cuVoteMap.entries) {
+            inMemCum[entry.key] = (inMemCum[entry.key] ?? 0) + entry.value;
+          }
+        }
+        _cumulativeData = inMemCum;
       }
     });
   }
@@ -1087,23 +1107,24 @@ class _CountingScreenState extends State<CountingScreen> {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // LEFT HALF
+            // LEFT HALF — two equal SIDE-BY-SIDE vertical sections
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.only(right: 6),
-                child: Column(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // TOP-LEFT: Candidate Information
+                    // LEFT-LEFT: Candidate Information
                     Expanded(
                       child: Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.only(right: 4),
                         child: _buildCandidateInfoPanel(availableHeight),
                       ),
                     ),
-                    // BOTTOM-LEFT: Cumulative Results
+                    // LEFT-RIGHT: Cumulative Results
                     Expanded(
                       child: Padding(
-                        padding: const EdgeInsets.only(top: 6),
+                        padding: const EdgeInsets.only(left: 4),
                         child: _buildCumulativeResultsPanel(availableHeight),
                       ),
                     ),
@@ -1375,7 +1396,7 @@ class _CountingScreenState extends State<CountingScreen> {
                 ),
                 Expanded(
                   child: Text(
-                    'VOTE',
+                    'VOTES',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 11,

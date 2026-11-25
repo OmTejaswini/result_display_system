@@ -555,6 +555,18 @@ class $CuCandidateResultsTable extends CuCandidateResults
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
+  static const VerificationMeta _messageIdMeta = const VerificationMeta(
+    'messageId',
+  );
+  @override
+  late final GeneratedColumn<String> messageId = GeneratedColumn<String>(
+    'message_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -562,6 +574,7 @@ class $CuCandidateResultsTable extends CuCandidateResults
     candidateName,
     voteCount,
     receivedTimestamp,
+    messageId,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -615,6 +628,12 @@ class $CuCandidateResultsTable extends CuCandidateResults
         ),
       );
     }
+    if (data.containsKey('message_id')) {
+      context.handle(
+        _messageIdMeta,
+        messageId.isAcceptableOrUnknown(data['message_id']!, _messageIdMeta),
+      );
+    }
     return context;
   }
 
@@ -648,6 +667,10 @@ class $CuCandidateResultsTable extends CuCandidateResults
         DriftSqlType.int,
         data['${effectivePrefix}received_timestamp'],
       )!,
+      messageId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}message_id'],
+      )!,
     );
   }
 
@@ -664,12 +687,14 @@ class CuCandidateResult extends DataClass
   final String candidateName;
   final int voteCount;
   final int receivedTimestamp;
+  final String messageId;
   const CuCandidateResult({
     required this.id,
     required this.controlUnitId,
     required this.candidateName,
     required this.voteCount,
     required this.receivedTimestamp,
+    required this.messageId,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -679,6 +704,7 @@ class CuCandidateResult extends DataClass
     map['candidate_name'] = Variable<String>(candidateName);
     map['vote_count'] = Variable<int>(voteCount);
     map['received_timestamp'] = Variable<int>(receivedTimestamp);
+    map['message_id'] = Variable<String>(messageId);
     return map;
   }
 
@@ -689,6 +715,7 @@ class CuCandidateResult extends DataClass
       candidateName: Value(candidateName),
       voteCount: Value(voteCount),
       receivedTimestamp: Value(receivedTimestamp),
+      messageId: Value(messageId),
     );
   }
 
@@ -703,6 +730,7 @@ class CuCandidateResult extends DataClass
       candidateName: serializer.fromJson<String>(json['candidateName']),
       voteCount: serializer.fromJson<int>(json['voteCount']),
       receivedTimestamp: serializer.fromJson<int>(json['receivedTimestamp']),
+      messageId: serializer.fromJson<String>(json['messageId']),
     );
   }
   @override
@@ -714,6 +742,7 @@ class CuCandidateResult extends DataClass
       'candidateName': serializer.toJson<String>(candidateName),
       'voteCount': serializer.toJson<int>(voteCount),
       'receivedTimestamp': serializer.toJson<int>(receivedTimestamp),
+      'messageId': serializer.toJson<String>(messageId),
     };
   }
 
@@ -723,12 +752,14 @@ class CuCandidateResult extends DataClass
     String? candidateName,
     int? voteCount,
     int? receivedTimestamp,
+    String? messageId,
   }) => CuCandidateResult(
     id: id ?? this.id,
     controlUnitId: controlUnitId ?? this.controlUnitId,
     candidateName: candidateName ?? this.candidateName,
     voteCount: voteCount ?? this.voteCount,
     receivedTimestamp: receivedTimestamp ?? this.receivedTimestamp,
+    messageId: messageId ?? this.messageId,
   );
   CuCandidateResult copyWithCompanion(CuCandidateResultsCompanion data) {
     return CuCandidateResult(
@@ -743,6 +774,7 @@ class CuCandidateResult extends DataClass
       receivedTimestamp: data.receivedTimestamp.present
           ? data.receivedTimestamp.value
           : this.receivedTimestamp,
+      messageId: data.messageId.present ? data.messageId.value : this.messageId,
     );
   }
 
@@ -753,7 +785,8 @@ class CuCandidateResult extends DataClass
           ..write('controlUnitId: $controlUnitId, ')
           ..write('candidateName: $candidateName, ')
           ..write('voteCount: $voteCount, ')
-          ..write('receivedTimestamp: $receivedTimestamp')
+          ..write('receivedTimestamp: $receivedTimestamp, ')
+          ..write('messageId: $messageId')
           ..write(')'))
         .toString();
   }
@@ -765,6 +798,7 @@ class CuCandidateResult extends DataClass
     candidateName,
     voteCount,
     receivedTimestamp,
+    messageId,
   );
   @override
   bool operator ==(Object other) =>
@@ -774,7 +808,8 @@ class CuCandidateResult extends DataClass
           other.controlUnitId == this.controlUnitId &&
           other.candidateName == this.candidateName &&
           other.voteCount == this.voteCount &&
-          other.receivedTimestamp == this.receivedTimestamp);
+          other.receivedTimestamp == this.receivedTimestamp &&
+          other.messageId == this.messageId);
 }
 
 class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
@@ -783,12 +818,14 @@ class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
   final Value<String> candidateName;
   final Value<int> voteCount;
   final Value<int> receivedTimestamp;
+  final Value<String> messageId;
   const CuCandidateResultsCompanion({
     this.id = const Value.absent(),
     this.controlUnitId = const Value.absent(),
     this.candidateName = const Value.absent(),
     this.voteCount = const Value.absent(),
     this.receivedTimestamp = const Value.absent(),
+    this.messageId = const Value.absent(),
   });
   CuCandidateResultsCompanion.insert({
     this.id = const Value.absent(),
@@ -796,6 +833,7 @@ class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
     required String candidateName,
     this.voteCount = const Value.absent(),
     this.receivedTimestamp = const Value.absent(),
+    this.messageId = const Value.absent(),
   }) : controlUnitId = Value(controlUnitId),
        candidateName = Value(candidateName);
   static Insertable<CuCandidateResult> custom({
@@ -804,6 +842,7 @@ class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
     Expression<String>? candidateName,
     Expression<int>? voteCount,
     Expression<int>? receivedTimestamp,
+    Expression<String>? messageId,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -811,6 +850,7 @@ class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
       if (candidateName != null) 'candidate_name': candidateName,
       if (voteCount != null) 'vote_count': voteCount,
       if (receivedTimestamp != null) 'received_timestamp': receivedTimestamp,
+      if (messageId != null) 'message_id': messageId,
     });
   }
 
@@ -820,6 +860,7 @@ class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
     Value<String>? candidateName,
     Value<int>? voteCount,
     Value<int>? receivedTimestamp,
+    Value<String>? messageId,
   }) {
     return CuCandidateResultsCompanion(
       id: id ?? this.id,
@@ -827,6 +868,7 @@ class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
       candidateName: candidateName ?? this.candidateName,
       voteCount: voteCount ?? this.voteCount,
       receivedTimestamp: receivedTimestamp ?? this.receivedTimestamp,
+      messageId: messageId ?? this.messageId,
     );
   }
 
@@ -848,6 +890,9 @@ class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
     if (receivedTimestamp.present) {
       map['received_timestamp'] = Variable<int>(receivedTimestamp.value);
     }
+    if (messageId.present) {
+      map['message_id'] = Variable<String>(messageId.value);
+    }
     return map;
   }
 
@@ -858,7 +903,8 @@ class CuCandidateResultsCompanion extends UpdateCompanion<CuCandidateResult> {
           ..write('controlUnitId: $controlUnitId, ')
           ..write('candidateName: $candidateName, ')
           ..write('voteCount: $voteCount, ')
-          ..write('receivedTimestamp: $receivedTimestamp')
+          ..write('receivedTimestamp: $receivedTimestamp, ')
+          ..write('messageId: $messageId')
           ..write(')'))
         .toString();
   }
@@ -2153,6 +2199,7 @@ typedef $$CuCandidateResultsTableCreateCompanionBuilder =
       required String candidateName,
       Value<int> voteCount,
       Value<int> receivedTimestamp,
+      Value<String> messageId,
     });
 typedef $$CuCandidateResultsTableUpdateCompanionBuilder =
     CuCandidateResultsCompanion Function({
@@ -2161,6 +2208,7 @@ typedef $$CuCandidateResultsTableUpdateCompanionBuilder =
       Value<String> candidateName,
       Value<int> voteCount,
       Value<int> receivedTimestamp,
+      Value<String> messageId,
     });
 
 final class $$CuCandidateResultsTableReferences
@@ -2224,6 +2272,11 @@ class $$CuCandidateResultsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<String> get messageId => $composableBuilder(
+    column: $table.messageId,
+    builder: (column) => ColumnFilters(column),
+  );
+
   $$ControlUnitsTableFilterComposer get controlUnitId {
     final $$ControlUnitsTableFilterComposer composer = $composerBuilder(
       composer: this,
@@ -2277,6 +2330,11 @@ class $$CuCandidateResultsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get messageId => $composableBuilder(
+    column: $table.messageId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$ControlUnitsTableOrderingComposer get controlUnitId {
     final $$ControlUnitsTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -2325,6 +2383,9 @@ class $$CuCandidateResultsTableAnnotationComposer
     column: $table.receivedTimestamp,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get messageId =>
+      $composableBuilder(column: $table.messageId, builder: (column) => column);
 
   $$ControlUnitsTableAnnotationComposer get controlUnitId {
     final $$ControlUnitsTableAnnotationComposer composer = $composerBuilder(
@@ -2388,12 +2449,14 @@ class $$CuCandidateResultsTableTableManager
                 Value<String> candidateName = const Value.absent(),
                 Value<int> voteCount = const Value.absent(),
                 Value<int> receivedTimestamp = const Value.absent(),
+                Value<String> messageId = const Value.absent(),
               }) => CuCandidateResultsCompanion(
                 id: id,
                 controlUnitId: controlUnitId,
                 candidateName: candidateName,
                 voteCount: voteCount,
                 receivedTimestamp: receivedTimestamp,
+                messageId: messageId,
               ),
           createCompanionCallback:
               ({
@@ -2402,12 +2465,14 @@ class $$CuCandidateResultsTableTableManager
                 required String candidateName,
                 Value<int> voteCount = const Value.absent(),
                 Value<int> receivedTimestamp = const Value.absent(),
+                Value<String> messageId = const Value.absent(),
               }) => CuCandidateResultsCompanion.insert(
                 id: id,
                 controlUnitId: controlUnitId,
                 candidateName: candidateName,
                 voteCount: voteCount,
                 receivedTimestamp: receivedTimestamp,
+                messageId: messageId,
               ),
           withReferenceMapper: (p0) => p0
               .map(

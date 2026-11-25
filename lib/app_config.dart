@@ -11,18 +11,18 @@ class AppConfig {
   /// and differentiated by port below.
   static const List<String> cuHosts = [
     '127.0.0.1', // CU-01
-    '127.0.0.1', // CU-02
-    '127.0.0.1', // CU-03
-    '127.0.0.1', // CU-04
+    '127.0.0.2', // CU-02
+    '127.0.0.3', // CU-03
+    '127.0.0.4', // CU-04
   ];
 
   /// TCP ports for each CU (index-matched to cuHosts).
   /// For production where all CUs share the same port, set all to the same value.
   static const List<int> cuPorts = [
     65432, // CU-01
-    65433, // CU-02
-    65434, // CU-03
-    65435, // CU-04
+    65432, // CU-02
+    65432, // CU-03
+    65432, // CU-04
   ];
 
   /// Default single CU port fallback.
