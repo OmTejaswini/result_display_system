@@ -1170,11 +1170,7 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  Widget _buildIconButton(
-    IconData icon,
-    VoidCallback onPressed,
-    double scale,
-  ) {
+  Widget _buildIconButton(IconData icon, VoidCallback onPressed, double scale) {
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -1254,8 +1250,13 @@ class _CountingScreenState extends State<CountingScreen> {
   // ═══════════════════════════════════════════════════════════════════════════
 
   Widget _buildCandidateInfoPanel(double availableHeight, double scale) {
-    final fontSize = _fs(13.5, scale, min: 10, max: 28);
-    final symbolSize = (34 * scale).clamp(22.0, 64.0);
+    final headerFontSize = _fs(13.0, scale, min: 10, max: 26);
+    final nameFontSize = _fs(16.5, scale, min: 12.0, max: 32);
+    final candNumFontSize = _fs(17.0, scale, min: 12.5, max: 34);
+    final symbolSize = (36 * scale).clamp(24.0, 68.0);
+    final candColWidth = (54 * scale).clamp(40.0, 88.0);
+    final symbolColWidth = (symbolSize + 12 * scale).clamp(42.0, 88.0);
+
     return Container(
       decoration: BoxDecoration(
         color: _bgCard,
@@ -1328,6 +1329,71 @@ class _CountingScreenState extends State<CountingScreen> {
               ],
             ),
           ),
+          // Table header row
+          Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: (10 * scale).clamp(6.0, 18.0),
+              vertical: (6 * scale).clamp(4.0, 12.0),
+            ),
+            decoration: const BoxDecoration(
+              color: _headerLight,
+              border: Border(bottom: BorderSide(color: _border, width: 1)),
+            ),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: candColWidth,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'CANDIDATE',
+                      style: TextStyle(
+                        fontSize: headerFontSize,
+                        fontWeight: FontWeight.w700,
+                        color: _primary,
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: (8 * scale).clamp(4.0, 14.0),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'NAME',
+                        style: TextStyle(
+                          fontSize: headerFontSize,
+                          fontWeight: FontWeight.w700,
+                          color: _primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: symbolColWidth,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.center,
+                    child: Text(
+                      'SYMBOL',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: headerFontSize,
+                        fontWeight: FontWeight.w700,
+                        color: _primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
           // Body
           Expanded(
             child: _constituencyCandidates.isEmpty
@@ -1347,7 +1413,10 @@ class _CountingScreenState extends State<CountingScreen> {
                       return _buildCandidateInfoRow(
                         c,
                         index,
-                        fontSize,
+                        candNumFontSize,
+                        nameFontSize,
+                        candColWidth,
+                        symbolColWidth,
                         symbolSize,
                         scale,
                       );
@@ -1362,7 +1431,10 @@ class _CountingScreenState extends State<CountingScreen> {
   Widget _buildCandidateInfoRow(
     CandidateInfo candidate,
     int index,
-    double fontSize,
+    double candNumFontSize,
+    double nameFontSize,
+    double candColWidth,
+    double symbolColWidth,
     double symbolSize,
     double scale,
   ) {
@@ -1401,8 +1473,8 @@ class _CountingScreenState extends State<CountingScreen> {
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 2),
       padding: EdgeInsets.symmetric(
-        horizontal: (8 * scale).clamp(4.0, 14.0),
-        vertical: (6 * scale).clamp(3.0, 10.0),
+        horizontal: (10 * scale).clamp(6.0, 18.0),
+        vertical: (5 * scale).clamp(3.0, 10.0),
       ),
       decoration: BoxDecoration(
         color: index.isEven ? _bgCardAlt.withOpacity(0.6) : Colors.transparent,
@@ -1410,31 +1482,39 @@ class _CountingScreenState extends State<CountingScreen> {
       ),
       child: Row(
         children: [
-          Container(
-            width: (28 * scale).clamp(20.0, 56.0),
-            alignment: Alignment.centerLeft,
+          // 1. Candidate Number
+          SizedBox(
+            width: candColWidth,
             child: Text(
               '${candidate.number}',
               style: TextStyle(
-                fontSize: fontSize,
+                fontSize: candNumFontSize,
                 fontWeight: FontWeight.w800,
                 color: _primary,
               ),
             ),
           ),
-          const SizedBox(width: 6),
-          symbolWidget,
-          const SizedBox(width: 8),
+          // 2. Candidate Name
           Expanded(
-            child: Text(
-              candidate.name,
-              style: TextStyle(
-                fontSize: fontSize,
-                fontWeight: FontWeight.w600,
-                color: _textPrimary,
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: (8 * scale).clamp(4.0, 14.0),
               ),
-              overflow: TextOverflow.ellipsis,
+              child: Text(
+                candidate.name,
+                style: TextStyle(
+                  fontSize: nameFontSize,
+                  fontWeight: FontWeight.w600,
+                  color: _textPrimary,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
+          ),
+          // 3. Symbol Image
+          SizedBox(
+            width: symbolColWidth,
+            child: Center(child: symbolWidget),
           ),
         ],
       ),
@@ -1981,7 +2061,10 @@ class _CountingScreenState extends State<CountingScreen> {
     final parts = lastLine.split(',');
     final rawKey = parts.isNotEmpty ? parts[0].trim().toUpperCase() : '';
     final rawVal = parts.length > 1
-        ? parts[1].trim().replaceFirst(RegExp(r'^VOTES-', caseSensitive: false), '')
+        ? parts[1].trim().replaceFirst(
+            RegExp(r'^VOTES-', caseSensitive: false),
+            '',
+          )
         : '';
 
     final displayTitle = rawKey == 'TOTALPOLLED' ? 'TOTAL VOTES' : rawKey;
