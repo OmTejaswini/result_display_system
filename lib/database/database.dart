@@ -16,7 +16,8 @@ class ControlUnits extends Table {
   IntColumn get totalCandidates => integer().withDefault(const Constant(0))();
   IntColumn get totalPolledVotes => integer().withDefault(const Constant(0))();
   IntColumn get isConnected => integer().withDefault(const Constant(0))();
-  IntColumn get lastConnectedTimestamp => integer().withDefault(const Constant(0))();
+  IntColumn get lastConnectedTimestamp =>
+      integer().withDefault(const Constant(0))();
 
   @override
   List<Set<Column>> get uniqueKeys => [
@@ -75,10 +76,17 @@ class AuditLog extends Table {
 // ─────────────────────────────────────────────────────────────────────────────
 
 @DriftDatabase(
-  tables: [ControlUnits, CuCandidateResults, CandidateCumulative, AppState, AuditLog],
+  tables: [
+    ControlUnits,
+    CuCandidateResults,
+    CandidateCumulative,
+    AppState,
+    AuditLog,
+  ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
+  AppDatabase.forTesting(super.e);
 
   @override
   int get schemaVersion => 5;
@@ -105,6 +113,11 @@ class AppDatabase extends _$AppDatabase {
     beforeOpen: (details) async {
       await customStatement('PRAGMA journal_mode=WAL');
       await customStatement('PRAGMA foreign_keys=ON');
+      try {
+        await customStatement(
+          'ALTER TABLE cu_candidate_results ADD COLUMN message_id TEXT DEFAULT ""',
+        );
+      } catch (_) {}
     },
   );
 
@@ -120,17 +133,21 @@ class AppDatabase extends _$AppDatabase {
     final newId = await into(appState).insert(
       const AppStateCompanion(pendingRound: Value(0), displayedRound: Value(0)),
     );
-    return (await (select(appState)..where((t) => t.id.equals(newId))).getSingle());
+    return (await (select(
+      appState,
+    )..where((t) => t.id.equals(newId))).getSingle());
   }
 
   Future<void> updateAppState({int? pendingRound, int? displayedRound}) async {
     final state = await getOrCreateAppState();
     await (update(appState)..where((t) => t.id.equals(state.id))).write(
       AppStateCompanion(
-        pendingRound:
-            pendingRound != null ? Value(pendingRound) : const Value.absent(),
-        displayedRound:
-            displayedRound != null ? Value(displayedRound) : const Value.absent(),
+        pendingRound: pendingRound != null
+            ? Value(pendingRound)
+            : const Value.absent(),
+        displayedRound: displayedRound != null
+            ? Value(displayedRound)
+            : const Value.absent(),
       ),
     );
   }
@@ -139,29 +156,33 @@ class AppDatabase extends _$AppDatabase {
 
   /// Get or create a control_unit row by IP. Returns the row id.
   Future<int> getOrCreateControlUnit(String cuIp, {int port = 0}) async {
-    final existing = await (select(controlUnits)
-          ..where((t) => t.controlUnitIp.equals(cuIp)))
-        .getSingleOrNull();
+    final existing = await (select(
+      controlUnits,
+    )..where((t) => t.controlUnitIp.equals(cuIp))).getSingleOrNull();
     if (existing != null) {
-      await (update(controlUnits)..where((t) => t.id.equals(existing.id)))
-          .write(ControlUnitsCompanion(
-        isConnected: const Value(1),
-        lastConnectedTimestamp: Value(_nowMs()),
-        controlUnitPort: port > 0 ? Value(port) : const Value.absent(),
-      ));
+      await (update(
+        controlUnits,
+      )..where((t) => t.id.equals(existing.id))).write(
+        ControlUnitsCompanion(
+          isConnected: const Value(1),
+          lastConnectedTimestamp: Value(_nowMs()),
+          controlUnitPort: port > 0 ? Value(port) : const Value.absent(),
+        ),
+      );
       return existing.id;
     }
-    return await into(controlUnits).insert(ControlUnitsCompanion(
-      controlUnitIp: Value(cuIp),
-      controlUnitPort: Value(port),
-      isConnected: const Value(1),
-      lastConnectedTimestamp: Value(_nowMs()),
-    ));
+    return await into(controlUnits).insert(
+      ControlUnitsCompanion(
+        controlUnitIp: Value(cuIp),
+        controlUnitPort: Value(port),
+        isConnected: const Value(1),
+        lastConnectedTimestamp: Value(_nowMs()),
+      ),
+    );
   }
 
   Future<void> markControlUnitDisconnected(String cuIp) async {
-    await (update(controlUnits)
-          ..where((t) => t.controlUnitIp.equals(cuIp)))
+    await (update(controlUnits)..where((t) => t.controlUnitIp.equals(cuIp)))
         .write(const ControlUnitsCompanion(isConnected: Value(0)));
   }
 
@@ -184,69 +205,85 @@ class AppDatabase extends _$AppDatabase {
       // 1. Ensure the CU row exists.
       final cuId = await getOrCreateControlUnit(controlUnitIp);
 
-      // 1b. If a messageId is supplied, check for a duplicate message.
-      if (messageId.isNotEmpty) {
-        final dup = await (select(cuCandidateResults)
-              ..where((t) =>
-                  t.controlUnitId.equals(cuId) &
-                  t.messageId.equals(messageId)))
-            .getSingleOrNull();
-        if (dup != null) return; // idempotent — already processed
-      }
-
       // 2. Read existing result to compute delta.
-      final existing = await (select(cuCandidateResults)
-            ..where((t) =>
-                t.controlUnitId.equals(cuId) &
-                t.candidateName.equals(candidateName)))
-          .getSingleOrNull();
+      final existing =
+          await (select(cuCandidateResults)..where(
+                (t) =>
+                    t.controlUnitId.equals(cuId) &
+                    t.candidateName.equals(candidateName),
+              ))
+              .getSingleOrNull();
 
       final oldVote = existing?.voteCount ?? 0;
       final delta = voteCount - oldVote;
 
+      // If exact same vote count is already recorded for this CU and candidate, nothing to change
+      if (existing != null && delta == 0) {
+        return;
+      }
+
       // 3. Upsert the cu_candidate_results row.
-      // NOTE: Drift's insertOnConflictUpdate targets ON CONFLICT("id") which is
-      // the autoincrement PK — not our composite unique key (control_unit_id,
-      // candidate_name). We use a raw SQL insert with the correct conflict target
-      // to guarantee the row is updated when the same CU+candidate already exists.
-      await customInsert(
-        'INSERT INTO cu_candidate_results '
-        '(control_unit_id, candidate_name, vote_count, received_timestamp, message_id) '
-        'VALUES (?, ?, ?, ?, ?) '
-        'ON CONFLICT(control_unit_id, candidate_name) DO UPDATE SET '
-        'vote_count = excluded.vote_count, '
-        'received_timestamp = excluded.received_timestamp, '
-        'message_id = excluded.message_id',
-        variables: [
-          Variable.withInt(cuId),
-          Variable.withString(candidateName),
-          Variable.withInt(voteCount),
-          Variable.withInt(nowMs),
-          Variable.withString(messageId),
-        ],
-      );
+      try {
+        await customInsert(
+          'INSERT INTO cu_candidate_results '
+          '(control_unit_id, candidate_name, vote_count, received_timestamp, message_id) '
+          'VALUES (?, ?, ?, ?, ?) '
+          'ON CONFLICT(control_unit_id, candidate_name) DO UPDATE SET '
+          'vote_count = excluded.vote_count, '
+          'received_timestamp = excluded.received_timestamp, '
+          'message_id = excluded.message_id',
+          variables: [
+            Variable.withInt(cuId),
+            Variable.withString(candidateName),
+            Variable.withInt(voteCount),
+            Variable.withInt(nowMs),
+            Variable.withString(messageId),
+          ],
+        );
+      } catch (_) {
+        await customInsert(
+          'INSERT INTO cu_candidate_results '
+          '(control_unit_id, candidate_name, vote_count, received_timestamp) '
+          'VALUES (?, ?, ?, ?) '
+          'ON CONFLICT(control_unit_id, candidate_name) DO UPDATE SET '
+          'vote_count = excluded.vote_count, '
+          'received_timestamp = excluded.received_timestamp',
+          variables: [
+            Variable.withInt(cuId),
+            Variable.withString(candidateName),
+            Variable.withInt(voteCount),
+            Variable.withInt(nowMs),
+          ],
+        );
+      }
 
       // 4. Update candidate_cumulative by delta.
       if (delta != 0) {
-        final cumRow = await (select(candidateCumulative)
-              ..where((t) => t.candidateName.equals(candidateName)))
-            .getSingleOrNull();
+        final cumRow =
+            await (select(candidateCumulative)
+                  ..where((t) => t.candidateName.equals(candidateName)))
+                .getSingleOrNull();
 
         if (cumRow == null) {
-          await into(candidateCumulative).insert(CandidateCumulativeCompanion(
-            candidateName: Value(candidateName),
-            cumulativeVotes: Value(voteCount.clamp(0, 999999999)),
-            updatedTimestamp: Value(nowMs),
-          ));
+          await into(candidateCumulative).insert(
+            CandidateCumulativeCompanion(
+              candidateName: Value(candidateName),
+              cumulativeVotes: Value(voteCount.clamp(0, 999999999)),
+              updatedTimestamp: Value(nowMs),
+            ),
+          );
         } else {
-          final newCumulative =
-              (cumRow.cumulativeVotes + delta).clamp(0, 999999999).toInt();
-          await (update(candidateCumulative)
-                ..where((t) => t.candidateName.equals(candidateName)))
-              .write(CandidateCumulativeCompanion(
-            cumulativeVotes: Value(newCumulative),
-            updatedTimestamp: Value(nowMs),
-          ));
+          final newCumulative = (cumRow.cumulativeVotes + delta)
+              .clamp(0, 999999999)
+              .toInt();
+          await (update(
+            candidateCumulative,
+          )..where((t) => t.candidateName.equals(candidateName))).write(
+            CandidateCumulativeCompanion(
+              cumulativeVotes: Value(newCumulative),
+              updatedTimestamp: Value(nowMs),
+            ),
+          );
         }
       }
 
@@ -254,31 +291,44 @@ class AppDatabase extends _$AppDatabase {
       await _recalcControlUnitTotals(cuId);
 
       // 6. Audit log.
-      await into(auditLog).insert(AuditLogCompanion(
-        auditedTable: const Value('cu_candidate_results'),
-        operation: Value(existing == null ? 'INSERT' : 'UPDATE'),
-        recordData: Value(jsonEncode({
-          'cu_ip': controlUnitIp,
-          'candidate': candidateName,
-          'old_vote': oldVote,
-          'new_vote': voteCount,
-          'delta': delta,
-        })),
-        timestamp: Value(nowMs),
-      ));
+      await into(auditLog).insert(
+        AuditLogCompanion(
+          auditedTable: const Value('cu_candidate_results'),
+          operation: Value(existing == null ? 'INSERT' : 'UPDATE'),
+          recordData: Value(
+            jsonEncode({
+              'cu_ip': controlUnitIp,
+              'candidate': candidateName,
+              'old_vote': oldVote,
+              'new_vote': voteCount,
+              'delta': delta,
+            }),
+          ),
+          timestamp: Value(nowMs),
+        ),
+      );
     });
   }
 
   Future<void> _recalcControlUnitTotals(int cuId) async {
-    final rows = await (select(cuCandidateResults)
-          ..where((t) => t.controlUnitId.equals(cuId)))
-        .get();
+    final rows = await (select(
+      cuCandidateResults,
+    )..where((t) => t.controlUnitId.equals(cuId))).get();
+    final cu = await (select(
+      controlUnits,
+    )..where((t) => t.id.equals(cuId))).getSingleOrNull();
     final totalCandidates = rows.length;
-    final totalVotes = rows.fold<int>(0, (sum, r) => sum + r.voteCount);
+    final candidateVotesSum = rows.fold<int>(0, (sum, r) => sum + r.voteCount);
+    final currentPolled = cu?.totalPolledVotes ?? 0;
+    // Retain explicit header TOTALPOLLED if already set higher than partial candidate sum
+    final newPolled = candidateVotesSum > currentPolled
+        ? candidateVotesSum
+        : currentPolled;
+
     await (update(controlUnits)..where((t) => t.id.equals(cuId))).write(
       ControlUnitsCompanion(
         totalCandidates: Value(totalCandidates),
-        totalPolledVotes: Value(totalVotes),
+        totalPolledVotes: Value(newPolled),
       ),
     );
   }
@@ -286,10 +336,11 @@ class AppDatabase extends _$AppDatabase {
   // ── Query: results for a CU ordered by receivedTimestamp ─────────────────
 
   Future<List<CuCandidateResult>> getLatestResultsOrderedByReceived(
-      String cuIp) async {
-    final cu = await (select(controlUnits)
-          ..where((t) => t.controlUnitIp.equals(cuIp)))
-        .getSingleOrNull();
+    String cuIp,
+  ) async {
+    final cu = await (select(
+      controlUnits,
+    )..where((t) => t.controlUnitIp.equals(cuIp))).getSingleOrNull();
     if (cu == null) return [];
     return (select(cuCandidateResults)
           ..where((t) => t.controlUnitId.equals(cu.id))
@@ -304,6 +355,50 @@ class AppDatabase extends _$AppDatabase {
     return {for (final r in rows) r.candidateName: r.cumulativeVotes};
   }
 
+  // ── Query: all control units ──────────────────────────────────────────────
+
+  Future<List<ControlUnit>> getAllControlUnits() async {
+    return select(controlUnits).get();
+  }
+
+  // ── Query: all CU candidate results mapped by CU identifier ───────────────
+
+  Future<Map<String, Map<String, int>>> getAllCuCandidateResults() async {
+    final cus = await select(controlUnits).get();
+    final result = <String, Map<String, int>>{};
+    for (final cu in cus) {
+      final rows = await (select(
+        cuCandidateResults,
+      )..where((t) => t.controlUnitId.equals(cu.id))).get();
+      result[cu.controlUnitIp] = {
+        for (final r in rows) r.candidateName: r.voteCount,
+      };
+    }
+    return result;
+  }
+
+  // ── Update CU total polled votes ─────────────────────────────────────────
+
+  Future<void> updateControlUnitTotalPolled(
+    String cuIdentifier,
+    int totalPolled,
+  ) async {
+    final cuId = await getOrCreateControlUnit(cuIdentifier);
+    await (update(controlUnits)..where((t) => t.id.equals(cuId))).write(
+      ControlUnitsCompanion(
+        totalPolledVotes: Value(totalPolled),
+        lastConnectedTimestamp: Value(_nowMs()),
+      ),
+    );
+  }
+
+  // ── Total polled across all recorded CUs ──────────────────────────────────
+
+  Future<int> getTotalPolledVotesAcrossAllCus() async {
+    final cus = await select(controlUnits).get();
+    return cus.fold<int>(0, (sum, cu) => sum + cu.totalPolledVotes);
+  }
+
   // ── Query: highest stored round (via app_state) ───────────────────────────
 
   Future<int> getHighestStoredRound() async {
@@ -316,12 +411,11 @@ class AppDatabase extends _$AppDatabase {
   /// (highest lastConnectedTimestamp). Used on app restart to identify which
   /// CU's data is pending display when the session was closed mid-round.
   Future<String?> getLastStoredCuIp() async {
-    final rows = await (select(controlUnits)
-          ..orderBy([
-            (t) => OrderingTerm.desc(t.lastConnectedTimestamp),
-          ])
-          ..limit(1))
-        .get();
+    final rows =
+        await (select(controlUnits)
+              ..orderBy([(t) => OrderingTerm.desc(t.lastConnectedTimestamp)])
+              ..limit(1))
+            .get();
     return rows.isEmpty ? null : rows.first.controlUnitIp;
   }
 
@@ -329,34 +423,38 @@ class AppDatabase extends _$AppDatabase {
 
   Future<void> clearResultsForCu(String cuIp) async {
     await transaction(() async {
-      final cu = await (select(controlUnits)
-            ..where((t) => t.controlUnitIp.equals(cuIp)))
-          .getSingleOrNull();
+      final cu = await (select(
+        controlUnits,
+      )..where((t) => t.controlUnitIp.equals(cuIp))).getSingleOrNull();
       if (cu == null) return;
 
-      final existing = await (select(cuCandidateResults)
-            ..where((t) => t.controlUnitId.equals(cu.id)))
-          .get();
+      final existing = await (select(
+        cuCandidateResults,
+      )..where((t) => t.controlUnitId.equals(cu.id))).get();
 
       for (final r in existing) {
-        final cumRow = await (select(candidateCumulative)
-              ..where((t) => t.candidateName.equals(r.candidateName)))
-            .getSingleOrNull();
+        final cumRow =
+            await (select(candidateCumulative)
+                  ..where((t) => t.candidateName.equals(r.candidateName)))
+                .getSingleOrNull();
         if (cumRow != null) {
-          final newCum =
-              (cumRow.cumulativeVotes - r.voteCount).clamp(0, 999999999).toInt();
-          await (update(candidateCumulative)
-                ..where((t) => t.candidateName.equals(r.candidateName)))
-              .write(CandidateCumulativeCompanion(
-            cumulativeVotes: Value(newCum),
-            updatedTimestamp: Value(_nowMs()),
-          ));
+          final newCum = (cumRow.cumulativeVotes - r.voteCount)
+              .clamp(0, 999999999)
+              .toInt();
+          await (update(
+            candidateCumulative,
+          )..where((t) => t.candidateName.equals(r.candidateName))).write(
+            CandidateCumulativeCompanion(
+              cumulativeVotes: Value(newCum),
+              updatedTimestamp: Value(_nowMs()),
+            ),
+          );
         }
       }
 
-      await (delete(cuCandidateResults)
-            ..where((t) => t.controlUnitId.equals(cu.id)))
-          .go();
+      await (delete(
+        cuCandidateResults,
+      )..where((t) => t.controlUnitId.equals(cu.id))).go();
 
       await (update(controlUnits)..where((t) => t.id.equals(cu.id))).write(
         const ControlUnitsCompanion(
@@ -373,19 +471,23 @@ class AppDatabase extends _$AppDatabase {
     final cus = await select(controlUnits).get();
     final List<ExportDataRow> result = [];
     for (final cu in cus) {
-      final rows = await (select(cuCandidateResults)
-            ..where((t) => t.controlUnitId.equals(cu.id))
-            ..orderBy([(t) => OrderingTerm.asc(t.candidateName)]))
-          .get();
+      final rows =
+          await (select(cuCandidateResults)
+                ..where((t) => t.controlUnitId.equals(cu.id))
+                ..orderBy([(t) => OrderingTerm.asc(t.candidateName)]))
+              .get();
       for (final r in rows) {
-        result.add(ExportDataRow(
-          id: r.id,
-          controlUnitIp: cu.controlUnitIp,
-          candidateName: r.candidateName,
-          voteCount: r.voteCount,
-          receivedTimestamp:
-              DateTime.fromMillisecondsSinceEpoch(r.receivedTimestamp),
-        ));
+        result.add(
+          ExportDataRow(
+            id: r.id,
+            controlUnitIp: cu.controlUnitIp,
+            candidateName: r.candidateName,
+            voteCount: r.voteCount,
+            receivedTimestamp: DateTime.fromMillisecondsSinceEpoch(
+              r.receivedTimestamp,
+            ),
+          ),
+        );
       }
     }
     return result;
@@ -402,14 +504,19 @@ class AppDatabase extends _$AppDatabase {
       await delete(auditLog).go();
 
       await into(appState).insert(
-        const AppStateCompanion(pendingRound: Value(0), displayedRound: Value(0)),
+        const AppStateCompanion(
+          pendingRound: Value(0),
+          displayedRound: Value(0),
+        ),
       );
-      await into(auditLog).insert(AuditLogCompanion(
-        auditedTable: const Value('all'),
-        operation: const Value('HARD_RESET'),
-        recordData: const Value('Hard reset performed'),
-        timestamp: Value(_nowMs()),
-      ));
+      await into(auditLog).insert(
+        AuditLogCompanion(
+          auditedTable: const Value('all'),
+          operation: const Value('HARD_RESET'),
+          recordData: const Value('Hard reset performed'),
+          timestamp: Value(_nowMs()),
+        ),
+      );
     });
   }
 }

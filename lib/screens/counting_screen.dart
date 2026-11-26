@@ -45,6 +45,16 @@ class _CountingScreenState extends State<CountingScreen> {
 
   // ── Total polled (sum of all CUs) ─────────────────────────────────────────
   int _totalPolledVotes = 0;
+  final Map<String, int> _allCuTotalPolled = {};
+  final Map<String, Map<String, int>> _cuResultsByCuId = {};
+
+  String _getCuIdentifier(int cuIndex) {
+    final slnum = _cuSlnum[cuIndex];
+    if (slnum != null && slnum.trim().isNotEmpty) {
+      return slnum.trim();
+    }
+    return AppConfig.cuHosts[cuIndex];
+  }
 
   // ── Header ────────────────────────────────────────────────────────────────
   String _acAsNumber = AppConfig.defaultAcNumber;
@@ -106,6 +116,27 @@ class _CountingScreenState extends State<CountingScreen> {
       } catch (e) {
         debugPrint('Initial cumulative load error: $e');
       }
+
+      final cuPolledMap = <String, int>{};
+      try {
+        final allCus = await _database.getAllControlUnits();
+        for (final cu in allCus) {
+          if (cu.totalPolledVotes > 0) {
+            cuPolledMap[cu.controlUnitIp] = cu.totalPolledVotes;
+          }
+        }
+      } catch (e) {
+        debugPrint('Initial CU load error: $e');
+      }
+
+      try {
+        final allResults = await _database.getAllCuCandidateResults();
+        _cuResultsByCuId.clear();
+        _cuResultsByCuId.addAll(allResults);
+      } catch (e) {
+        debugPrint('Initial candidate results load error: $e');
+      }
+
       if (!mounted) return;
       setState(() {
         _cumulativeData = Map.from(cumulative);
@@ -113,6 +144,19 @@ class _CountingScreenState extends State<CountingScreen> {
           if (!_candidateOrder.contains(key)) {
             _candidateOrder.add(key);
           }
+        }
+
+        _allCuTotalPolled.clear();
+        _allCuTotalPolled.addAll(cuPolledMap);
+
+        // Restore navbar total polled votes from stored CUs or cumulative sum
+        final cuSum = _allCuTotalPolled.values.fold(0, (a, b) => a + b);
+        final cumSum = _cumulativeData.values.fold(0, (a, b) => a + b);
+        _totalPolledVotes = math.max(cuSum, cumSum);
+
+        // On app restart, 2nd column (_cuVotes) is reset to 0
+        for (int i = 0; i < 4; i++) {
+          _cuVotes[i].clear();
         }
       });
     } catch (e) {
@@ -158,7 +202,15 @@ class _CountingScreenState extends State<CountingScreen> {
     switch (event.type) {
       case CuEventType.connected:
         if (mounted) {
-          setState(() => _cuConnected[cuIndex] = true);
+          setState(() {
+            _cuConnected[cuIndex] = true;
+            // When a CU connects, reset its current round votes so 2nd column starts at 0
+            _cuVotes[cuIndex].clear();
+            _cuCurrentCandidate[cuIndex] = null;
+            _cuCurrentVotes[cuIndex] = null;
+            _cuLiveLines[cuIndex].clear();
+            _cuPreDataLines[cuIndex].clear();
+          });
         }
         break;
 
@@ -172,16 +224,30 @@ class _CountingScreenState extends State<CountingScreen> {
         if (!mounted) return;
         setState(() {
           if (event.slnum != null && event.slnum!.isNotEmpty) {
-            _cuSlnum[cuIndex] = event.slnum;
+            final newSlnum = event.slnum!.trim();
+            _cuSlnum[cuIndex] = newSlnum;
+
             // Reset per-CU display state on new SLNUM
             _cuCurrentCandidate[cuIndex] = null;
             _cuCurrentVotes[cuIndex] = null;
             _cuVotes[cuIndex].clear();
             _cuPreDataLines[cuIndex].clear();
+            _cuLiveLines[cuIndex].clear();
           }
           if (event.totalPolled != null) {
-            _cuTotalPolled[cuIndex] = event.totalPolled!;
-            _totalPolledVotes = _cuTotalPolled.fold(0, (a, b) => a + b);
+            final polled = event.totalPolled!;
+            _cuTotalPolled[cuIndex] = polled;
+
+            // Identify CU by unique CU ID (SLNUM or fallback)
+            final cuIdentifier = _getCuIdentifier(cuIndex);
+            _allCuTotalPolled[cuIdentifier] = polled;
+            _totalPolledVotes = _allCuTotalPolled.values.fold(
+              0,
+              (a, b) => a + b,
+            );
+
+            // Persist total polled votes to database in background
+            _database.updateControlUnitTotalPolled(cuIdentifier, polled);
           }
           if (event.candidateCount != null) {
             _cuCandidateCount[cuIndex] = event.candidateCount!;
@@ -215,19 +281,24 @@ class _CountingScreenState extends State<CountingScreen> {
     final votes = event.candVotes ?? 0;
     final cuIp = AppConfig.cuHosts[cuIndex];
     final slnum = _cuSlnum[cuIndex] ?? '';
-    final msgId = '$cuIp|$slnum|$key|$votes';
+    // Identify CU by unique CU ID (SLNUM or fallback)
+    final cuIdentifier = slnum.trim().isNotEmpty ? slnum.trim() : cuIp;
+    final msgId = '$cuIdentifier|$key|$votes';
+
+    // Update in-memory per-CU map immediately
+    _cuResultsByCuId.putIfAbsent(cuIdentifier, () => {})[key] = votes;
 
     bool dbSuccess = false;
     try {
       await _database.upsertControlUnitResult(
-        controlUnitIp: cuIp,
+        controlUnitIp: cuIdentifier,
         candidateName: key,
         voteCount: votes,
         messageId: msgId,
       );
       dbSuccess = true;
     } catch (e) {
-      debugPrint('DB upsert error (CU-0${cuIndex + 1}): $e');
+      debugPrint('DB upsert error ($cuIdentifier): $e');
     }
 
     Map<String, int> updatedCumulative = {};
@@ -255,16 +326,19 @@ class _CountingScreenState extends State<CountingScreen> {
         // DB is healthy — use the authoritative DB cumulative
         _cumulativeData = updatedCumulative;
       } else {
-        // DB unavailable — recompute cumulative in-memory from all CU vote maps.
-        // Sum each CU's latest vote for this candidate and every other candidate
-        // seen so far, to avoid double-counting within a single CU.
-        final inMemCum = <String, int>{};
-        for (final cuVoteMap in _cuVotes) {
-          for (final entry in cuVoteMap.entries) {
-            inMemCum[entry.key] = (inMemCum[entry.key] ?? 0) + entry.value;
-          }
+        // Safe in-memory fallback that GUARANTEES CU uniqueness:
+        // Sum candidate votes across all unique CU IDs in _cuResultsByCuId!
+        int sumForCandidate = 0;
+        for (final cuVotesMap in _cuResultsByCuId.values) {
+          sumForCandidate += cuVotesMap[key] ?? 0;
         }
-        _cumulativeData = inMemCum;
+        _cumulativeData[key] = sumForCandidate;
+      }
+
+      // Ensure navbar total polled votes is at least total candidate votes counted
+      final cumSum = _cumulativeData.values.fold(0, (a, b) => a + b);
+      if (cumSum > _totalPolledVotes) {
+        _totalPolledVotes = cumSum;
       }
     });
   }
@@ -413,6 +487,8 @@ class _CountingScreenState extends State<CountingScreen> {
         _cumulativeData.clear();
         _candidateOrder.clear();
         _totalPolledVotes = 0;
+        _allCuTotalPolled.clear();
+        _cuResultsByCuId.clear();
       });
       ConstituencyService.instance.clearCache();
       if (mounted) {
