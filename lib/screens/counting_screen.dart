@@ -9,6 +9,8 @@ import '../services/constituency_service.dart';
 import 'package:intl/intl.dart';
 import 'package:csv/csv.dart';
 import 'package:excel/excel.dart' hide Border;
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 
@@ -536,89 +538,246 @@ class _CountingScreenState extends State<CountingScreen> {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Export
+  // Export Functions
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Future<void> _handleExportData() async {
+  void _handleExportData() {
+    _showExportFormatSelectionDialog();
+  }
+
+  void _showExportFormatSelectionDialog() {
+    showDialog(
+      context: context,
+      builder: (context) => Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        backgroundColor: _white,
+        child: Container(
+          width: 440,
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 52,
+                height: 52,
+                decoration: const BoxDecoration(
+                  color: _headerLight,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.file_download_rounded, color: _primary, size: 28),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Export Election Results',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: _textPrimary,
+                  letterSpacing: -0.3,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Select your preferred export format:',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: _textSecondary,
+                  height: 1.4,
+                ),
+              ),
+              const SizedBox(height: 20),
+              // Option 1: Excel
+              _buildExportOptionCard(
+                icon: Icons.table_chart_rounded,
+                iconColor: const Color(0xFF107C41),
+                bgColor: const Color(0xFFE8F5E9),
+                title: 'Export to Excel (.xlsx)',
+                subtitle: 'Spreadsheet compatible with Microsoft Excel',
+                onTap: () {
+                  Navigator.pop(context);
+                  _exportToExcel();
+                },
+              ),
+              const SizedBox(height: 12),
+              // Option 2: PDF
+              _buildExportOptionCard(
+                icon: Icons.picture_as_pdf_rounded,
+                iconColor: const Color(0xFFD32F2F),
+                bgColor: const Color(0xFFFFEBEE),
+                title: 'Export to PDF (.pdf)',
+                subtitle: 'Official PART II: Result of Counting document',
+                onTap: () {
+                  Navigator.pop(context);
+                  _exportToPdf();
+                },
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  child: const Text(
+                    'Cancel',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: _textMuted),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExportOptionCard({
+    required IconData icon,
+    required Color iconColor,
+    required Color bgColor,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: _border),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: bgColor,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, color: iconColor, size: 24),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: _textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: _textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: _textMuted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<List<_ExportCandidateRow>> _getExportCandidateRows() async {
+    // 1. Fetch cumulative votes from database
+    Map<String, int> cumulativeMap = {};
     try {
-      // 1. Fetch cumulative votes from database
-      Map<String, int> cumulativeMap = {};
-      try {
-        cumulativeMap = await _database.getCumulativeResults();
-      } catch (e) {
-        debugPrint('Export fetch cumulative error: $e');
+      cumulativeMap = await _database.getCumulativeResults();
+    } catch (e) {
+      debugPrint('Export fetch cumulative error: $e');
+    }
+
+    // Merge with in-memory cumulative data
+    for (final entry in _cumulativeData.entries) {
+      cumulativeMap.putIfAbsent(entry.key, () => entry.value);
+      if ((cumulativeMap[entry.key] ?? 0) < entry.value) {
+        cumulativeMap[entry.key] = entry.value;
       }
+    }
 
-      // Merge with in-memory cumulative data
-      for (final entry in _cumulativeData.entries) {
-        cumulativeMap.putIfAbsent(entry.key, () => entry.value);
-        if ((cumulativeMap[entry.key] ?? 0) < entry.value) {
-          cumulativeMap[entry.key] = entry.value;
-        }
+    final List<_ExportCandidateRow> exportRows = [];
+    final Set<String> processedKeys = {};
+
+    // From constituency candidates
+    for (final c in _constituencyCandidates) {
+      final candKey = 'CAND-${c.number}';
+      processedKeys.add(candKey);
+      processedKeys.add('${c.number}');
+      processedKeys.add(c.name);
+
+      final votes = cumulativeMap[candKey] ??
+          cumulativeMap['${c.number}'] ??
+          cumulativeMap[c.name] ??
+          _cumulativeData[candKey] ??
+          _cumulativeData['${c.number}'] ??
+          _cumulativeData[c.name] ??
+          0;
+
+      const testVotes = 0;
+      final validVotes = votes - testVotes;
+
+      exportRows.add(_ExportCandidateRow(
+        slNo: c.number,
+        name: c.name,
+        cuVotes: votes,
+        testVotes: testVotes,
+        validVotes: validVotes,
+      ));
+    }
+
+    // Any additional candidates from _candidateOrder or cumulativeMap
+    final remainingKeys = <String>[];
+    for (final key in _candidateOrder) {
+      if (!processedKeys.contains(key)) remainingKeys.add(key);
+    }
+    for (final key in cumulativeMap.keys) {
+      if (!processedKeys.contains(key) && !remainingKeys.contains(key)) {
+        remainingKeys.add(key);
       }
+    }
 
-      // Build rows for each candidate
-      final List<_ExportCandidateRow> exportRows = [];
-      final Set<String> processedKeys = {};
+    for (int i = 0; i < remainingKeys.length; i++) {
+      final key = remainingKeys[i];
+      final numStr = key.startsWith('CAND-') ? key.substring(5) : key;
+      final slNo = int.tryParse(numStr) ?? (exportRows.length + 1);
+      final votes = cumulativeMap[key] ?? _cumulativeData[key] ?? 0;
+      const testVotes = 0;
+      final validVotes = votes - testVotes;
 
-      // From constituency candidates
-      for (final c in _constituencyCandidates) {
-        final candKey = 'CAND-${c.number}';
-        processedKeys.add(candKey);
-        processedKeys.add('${c.number}');
-        processedKeys.add(c.name);
+      exportRows.add(_ExportCandidateRow(
+        slNo: slNo,
+        name: key,
+        cuVotes: votes,
+        testVotes: testVotes,
+        validVotes: validVotes,
+      ));
+    }
 
-        final votes = cumulativeMap[candKey] ??
-            cumulativeMap['${c.number}'] ??
-            cumulativeMap[c.name] ??
-            _cumulativeData[candKey] ??
-            _cumulativeData['${c.number}'] ??
-            _cumulativeData[c.name] ??
-            0;
+    exportRows.sort((a, b) => a.slNo.compareTo(b.slNo));
+    return exportRows;
+  }
 
-        const testVotes = 0;
-        final validVotes = votes - testVotes;
-
-        exportRows.add(_ExportCandidateRow(
-          slNo: c.number,
-          name: c.name,
-          cuVotes: votes,
-          testVotes: testVotes,
-          validVotes: validVotes,
-        ));
-      }
-
-      // Any additional candidates from _candidateOrder or cumulativeMap
-      final remainingKeys = <String>[];
-      for (final key in _candidateOrder) {
-        if (!processedKeys.contains(key)) remainingKeys.add(key);
-      }
-      for (final key in cumulativeMap.keys) {
-        if (!processedKeys.contains(key) && !remainingKeys.contains(key)) {
-          remainingKeys.add(key);
-        }
-      }
-
-      for (int i = 0; i < remainingKeys.length; i++) {
-        final key = remainingKeys[i];
-        final numStr = key.startsWith('CAND-') ? key.substring(5) : key;
-        final slNo = int.tryParse(numStr) ?? (exportRows.length + 1);
-        final votes = cumulativeMap[key] ?? _cumulativeData[key] ?? 0;
-        const testVotes = 0;
-        final validVotes = votes - testVotes;
-
-        exportRows.add(_ExportCandidateRow(
-          slNo: slNo,
-          name: key,
-          cuVotes: votes,
-          testVotes: testVotes,
-          validVotes: validVotes,
-        ));
-      }
-
-      // Sort rows by Sl. No.
-      exportRows.sort((a, b) => a.slNo.compareTo(b.slNo));
-
+  Future<void> _exportToExcel() async {
+    try {
+      final exportRows = await _getExportCandidateRows();
       if (exportRows.isEmpty) {
         if (mounted) {
           _showExportDialog(
@@ -632,16 +791,11 @@ class _CountingScreenState extends State<CountingScreen> {
         return;
       }
 
-      // 2. Generate Excel Workbook (.xlsx)
+      // Generate Excel Workbook (.xlsx)
       final excel = Excel.createExcel();
       final sheet = excel['Sheet1'];
 
-      // Exact column names:
-      // 1. Sl. No. of candidate
-      // 2. Name of candidate
-      // 3. Number of votes as displayed on CU
-      // 4. Number of test votes to be deducted as per item5ofPartI
-      // 5. Number of valid votes. (3-4)
+      // Header Row 1
       sheet.appendRow([
         TextCellValue('Sl. No. of candidate'),
         TextCellValue('Name of candidate'),
@@ -650,15 +804,38 @@ class _CountingScreenState extends State<CountingScreen> {
         TextCellValue('Number of valid votes. (3-4)'),
       ]);
 
+      // Header Row 2: (1, 2, 3, 4, 5)
+      sheet.appendRow([
+        IntCellValue(1),
+        IntCellValue(2),
+        IntCellValue(3),
+        IntCellValue(4),
+        IntCellValue(5),
+      ]);
+
+      int totalCuVotes = 0;
+      int totalValidVotes = 0;
+
       for (final row in exportRows) {
+        totalCuVotes += row.cuVotes;
+        totalValidVotes += row.validVotes;
         sheet.appendRow([
-          IntCellValue(row.slNo),
+          TextCellValue('${row.slNo}.'),
           TextCellValue(row.name),
           IntCellValue(row.cuVotes),
           IntCellValue(row.testVotes),
           IntCellValue(row.validVotes),
         ]);
       }
+
+      // Total Row
+      sheet.appendRow([
+        TextCellValue('Total'),
+        TextCellValue(''),
+        IntCellValue(totalCuVotes),
+        IntCellValue(0),
+        IntCellValue(totalValidVotes),
+      ]);
 
       final directory =
           await getDownloadsDirectory() ??
@@ -672,7 +849,7 @@ class _CountingScreenState extends State<CountingScreen> {
         await File(xlsxFilePath).writeAsBytes(fileBytes);
       }
 
-      // Also save CSV for universal compatibility
+      // Also save CSV
       List<List<dynamic>> csvData = [
         [
           'Sl. No. of candidate',
@@ -681,33 +858,187 @@ class _CountingScreenState extends State<CountingScreen> {
           'Number of test votes to be deducted as per item5ofPartI',
           'Number of valid votes. (3-4)',
         ],
+        ['1', '2', '3', '4', '5'],
       ];
       for (final row in exportRows) {
         csvData.add([
-          row.slNo,
+          '${row.slNo}.',
           row.name,
           row.cuVotes,
           row.testVotes,
           row.validVotes,
         ]);
       }
+      csvData.add([
+        'Total',
+        '',
+        totalCuVotes,
+        0,
+        totalValidVotes,
+      ]);
       final csv = const ListToCsvConverter().convert(csvData);
       await File(csvFilePath).writeAsString(csv);
 
-      if (mounted) _showExportSuccessDialog(xlsxFilePath, exportRows.length);
+      if (mounted) _showExportSuccessDialog(xlsxFilePath, exportRows.length, formatName: 'Excel (.xlsx)');
     } catch (e) {
-      debugPrint('Export error: $e');
+      debugPrint('Export Excel error: $e');
       if (mounted) {
         _showExportDialog(
           icon: Icons.error_rounded,
           iconColor: _error,
           iconBgColor: _error.withOpacity(0.15),
           title: 'Export Failed',
-          description: 'An error occurred while exporting the data.',
+          description: 'An error occurred while exporting the Excel data.',
           errorDetails: '$e',
         );
       }
     }
+  }
+
+  Future<void> _exportToPdf() async {
+    try {
+      final exportRows = await _getExportCandidateRows();
+      if (exportRows.isEmpty) {
+        if (mounted) {
+          _showExportDialog(
+            icon: Icons.warning_amber_rounded,
+            iconColor: const Color(0xFFD97706),
+            iconBgColor: const Color(0xFFFEF3C7),
+            title: 'No Data Available',
+            description: 'There is no candidate or voting data available to export.',
+          );
+        }
+        return;
+      }
+
+      final totalCuVotes = exportRows.fold(0, (sum, r) => sum + r.cuVotes);
+      final totalValidVotes = exportRows.fold(0, (sum, r) => sum + r.validVotes);
+
+      final pdf = pw.Document();
+
+      pdf.addPage(
+        pw.MultiPage(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.symmetric(horizontal: 32, vertical: 36),
+          build: (pw.Context context) {
+            return [
+              pw.Center(
+                child: pw.Text(
+                  'PART II: Result of Counting',
+                  style: pw.TextStyle(
+                    fontSize: 15,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColor.fromHex('#006666'),
+                  ),
+                ),
+              ),
+              pw.SizedBox(height: 14),
+              pw.Table(
+                border: pw.TableBorder.all(
+                  color: PdfColor.fromHex('#4A7A7A'),
+                  width: 0.8,
+                ),
+                columnWidths: const {
+                  0: pw.FlexColumnWidth(1.2),
+                  1: pw.FlexColumnWidth(2.6),
+                  2: pw.FlexColumnWidth(1.8),
+                  3: pw.FlexColumnWidth(1.9),
+                  4: pw.FlexColumnWidth(1.6),
+                },
+                children: [
+                  // Header Row 1
+                  pw.TableRow(
+                    children: [
+                      _buildPdfTableCell('Sl. No. of\ncandidate', isHeader: true),
+                      _buildPdfTableCell('Name of\ncandidate', isHeader: true),
+                      _buildPdfTableCell('Number of votes\nas displayed on\nCU', isHeader: true),
+                      _buildPdfTableCell('Number of\ntest votes to be\ndeducted as per\nitem5ofPartI', isHeader: true),
+                      _buildPdfTableCell('Number of valid\nvotes. (3-4)', isHeader: true),
+                    ],
+                  ),
+                  // Header Row 2 (Column numbering: 1, 2, 3, 4, 5)
+                  pw.TableRow(
+                    children: [
+                      _buildPdfTableCell('1', isHeader: true),
+                      _buildPdfTableCell('2', isHeader: true),
+                      _buildPdfTableCell('3', isHeader: true),
+                      _buildPdfTableCell('4', isHeader: true),
+                      _buildPdfTableCell('5', isHeader: true),
+                    ],
+                  ),
+                  // Data rows
+                  ...exportRows.map((r) {
+                    return pw.TableRow(
+                      children: [
+                        _buildPdfTableCell('${r.slNo}.'),
+                        _buildPdfTableCell(r.name),
+                        _buildPdfTableCell('${r.cuVotes}', align: pw.Alignment.center),
+                        _buildPdfTableCell('${r.testVotes}', align: pw.Alignment.center),
+                        _buildPdfTableCell('${r.validVotes}', align: pw.Alignment.center),
+                      ],
+                    );
+                  }),
+                  // Total Row
+                  pw.TableRow(
+                    children: [
+                      _buildPdfTableCell('Total', isBold: true),
+                      _buildPdfTableCell('', isBold: true),
+                      _buildPdfTableCell('$totalCuVotes', isBold: true, align: pw.Alignment.center),
+                      _buildPdfTableCell('0', isBold: true, align: pw.Alignment.center),
+                      _buildPdfTableCell('$totalValidVotes', isBold: true, align: pw.Alignment.center),
+                    ],
+                  ),
+                ],
+              ),
+            ];
+          },
+        ),
+      );
+
+      final directory =
+          await getDownloadsDirectory() ??
+          await getApplicationDocumentsDirectory();
+      final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
+      final pdfFilePath = p.join(directory.path, 'election_data_$timestamp.pdf');
+
+      final pdfBytes = await pdf.save();
+      await File(pdfFilePath).writeAsBytes(pdfBytes);
+
+      if (mounted) _showExportSuccessDialog(pdfFilePath, exportRows.length, formatName: 'PDF (.pdf)');
+    } catch (e) {
+      debugPrint('Export PDF error: $e');
+      if (mounted) {
+        _showExportDialog(
+          icon: Icons.error_rounded,
+          iconColor: _error,
+          iconBgColor: _error.withOpacity(0.15),
+          title: 'Export Failed',
+          description: 'An error occurred while exporting the PDF document.',
+          errorDetails: '$e',
+        );
+      }
+    }
+  }
+
+  pw.Widget _buildPdfTableCell(
+    String text, {
+    bool isHeader = false,
+    bool isBold = false,
+    pw.Alignment align = pw.Alignment.centerLeft,
+  }) {
+    return pw.Container(
+      alignment: align,
+      padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+      child: pw.Text(
+        text,
+        textAlign: align == pw.Alignment.center ? pw.TextAlign.center : pw.TextAlign.left,
+        style: pw.TextStyle(
+          fontSize: 10,
+          fontWeight: (isHeader || isBold) ? pw.FontWeight.bold : pw.FontWeight.normal,
+          color: PdfColors.black,
+        ),
+      ),
+    );
   }
 
   void _showExportDialog({
@@ -820,7 +1151,7 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  void _showExportSuccessDialog(String filePath, int recordCount) {
+  void _showExportSuccessDialog(String filePath, int recordCount, {String formatName = 'Excel'}) {
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -857,10 +1188,10 @@ class _CountingScreenState extends State<CountingScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              const Text(
-                'Your election data has been successfully exported to an Excel file.',
+              Text(
+                'Your election data has been successfully exported to a $formatName file.',
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   fontSize: 14,
                   color: _textSecondary,
                   height: 1.5,
