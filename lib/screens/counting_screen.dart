@@ -8,6 +8,7 @@ import '../services/cu_connection_service.dart';
 import '../services/constituency_service.dart';
 import 'package:intl/intl.dart';
 import 'package:csv/csv.dart';
+import 'package:excel/excel.dart' hide Border;
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 
@@ -540,42 +541,160 @@ class _CountingScreenState extends State<CountingScreen> {
 
   Future<void> _handleExportData() async {
     try {
-      final allData = await _database.getAllDataForExport();
-      if (allData.isEmpty) {
+      // 1. Fetch cumulative votes from database
+      Map<String, int> cumulativeMap = {};
+      try {
+        cumulativeMap = await _database.getCumulativeResults();
+      } catch (e) {
+        debugPrint('Export fetch cumulative error: $e');
+      }
+
+      // Merge with in-memory cumulative data
+      for (final entry in _cumulativeData.entries) {
+        cumulativeMap.putIfAbsent(entry.key, () => entry.value);
+        if ((cumulativeMap[entry.key] ?? 0) < entry.value) {
+          cumulativeMap[entry.key] = entry.value;
+        }
+      }
+
+      // Build rows for each candidate
+      final List<_ExportCandidateRow> exportRows = [];
+      final Set<String> processedKeys = {};
+
+      // From constituency candidates
+      for (final c in _constituencyCandidates) {
+        final candKey = 'CAND-${c.number}';
+        processedKeys.add(candKey);
+        processedKeys.add('${c.number}');
+        processedKeys.add(c.name);
+
+        final votes = cumulativeMap[candKey] ??
+            cumulativeMap['${c.number}'] ??
+            cumulativeMap[c.name] ??
+            _cumulativeData[candKey] ??
+            _cumulativeData['${c.number}'] ??
+            _cumulativeData[c.name] ??
+            0;
+
+        const testVotes = 0;
+        final validVotes = votes - testVotes;
+
+        exportRows.add(_ExportCandidateRow(
+          slNo: c.number,
+          name: c.name,
+          cuVotes: votes,
+          testVotes: testVotes,
+          validVotes: validVotes,
+        ));
+      }
+
+      // Any additional candidates from _candidateOrder or cumulativeMap
+      final remainingKeys = <String>[];
+      for (final key in _candidateOrder) {
+        if (!processedKeys.contains(key)) remainingKeys.add(key);
+      }
+      for (final key in cumulativeMap.keys) {
+        if (!processedKeys.contains(key) && !remainingKeys.contains(key)) {
+          remainingKeys.add(key);
+        }
+      }
+
+      for (int i = 0; i < remainingKeys.length; i++) {
+        final key = remainingKeys[i];
+        final numStr = key.startsWith('CAND-') ? key.substring(5) : key;
+        final slNo = int.tryParse(numStr) ?? (exportRows.length + 1);
+        final votes = cumulativeMap[key] ?? _cumulativeData[key] ?? 0;
+        const testVotes = 0;
+        final validVotes = votes - testVotes;
+
+        exportRows.add(_ExportCandidateRow(
+          slNo: slNo,
+          name: key,
+          cuVotes: votes,
+          testVotes: testVotes,
+          validVotes: validVotes,
+        ));
+      }
+
+      // Sort rows by Sl. No.
+      exportRows.sort((a, b) => a.slNo.compareTo(b.slNo));
+
+      if (exportRows.isEmpty) {
         if (mounted) {
           _showExportDialog(
             icon: Icons.warning_amber_rounded,
             iconColor: const Color(0xFFD97706),
             iconBgColor: const Color(0xFFFEF3C7),
             title: 'No Data Available',
-            description: 'There is no voting data available to export.',
+            description: 'There is no candidate or voting data available to export.',
           );
         }
         return;
       }
 
-      List<List<dynamic>> csvData = [
-        ['ID', 'Control Unit', 'Candidate Name', 'Vote Count', 'Received At'],
-      ];
-      for (final row in allData) {
-        csvData.add([
-          row.id,
-          row.controlUnitIp,
-          row.candidateName,
-          row.voteCount,
-          DateFormat('yyyy-MM-dd HH:mm:ss').format(row.receivedTimestamp),
+      // 2. Generate Excel Workbook (.xlsx)
+      final excel = Excel.createExcel();
+      final sheet = excel['Sheet1'];
+
+      // Exact column names:
+      // 1. Sl. No. of candidate
+      // 2. Name of candidate
+      // 3. Number of votes as displayed on CU
+      // 4. Number of test votes to be deducted as per item5ofPartI
+      // 5. Number of valid votes. (3-4)
+      sheet.appendRow([
+        TextCellValue('Sl. No. of candidate'),
+        TextCellValue('Name of candidate'),
+        TextCellValue('Number of votes as displayed on CU'),
+        TextCellValue('Number of test votes to be deducted as per item5ofPartI'),
+        TextCellValue('Number of valid votes. (3-4)'),
+      ]);
+
+      for (final row in exportRows) {
+        sheet.appendRow([
+          IntCellValue(row.slNo),
+          TextCellValue(row.name),
+          IntCellValue(row.cuVotes),
+          IntCellValue(row.testVotes),
+          IntCellValue(row.validVotes),
         ]);
       }
 
-      final csv = const ListToCsvConverter().convert(csvData);
       final directory =
           await getDownloadsDirectory() ??
           await getApplicationDocumentsDirectory();
       final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-      final filePath = p.join(directory.path, 'election_data_$timestamp.csv');
-      await File(filePath).writeAsString(csv);
+      final xlsxFilePath = p.join(directory.path, 'election_data_$timestamp.xlsx');
+      final csvFilePath = p.join(directory.path, 'election_data_$timestamp.csv');
 
-      if (mounted) _showExportSuccessDialog(filePath, allData.length);
+      final fileBytes = excel.save();
+      if (fileBytes != null) {
+        await File(xlsxFilePath).writeAsBytes(fileBytes);
+      }
+
+      // Also save CSV for universal compatibility
+      List<List<dynamic>> csvData = [
+        [
+          'Sl. No. of candidate',
+          'Name of candidate',
+          'Number of votes as displayed on CU',
+          'Number of test votes to be deducted as per item5ofPartI',
+          'Number of valid votes. (3-4)',
+        ],
+      ];
+      for (final row in exportRows) {
+        csvData.add([
+          row.slNo,
+          row.name,
+          row.cuVotes,
+          row.testVotes,
+          row.validVotes,
+        ]);
+      }
+      final csv = const ListToCsvConverter().convert(csvData);
+      await File(csvFilePath).writeAsString(csv);
+
+      if (mounted) _showExportSuccessDialog(xlsxFilePath, exportRows.length);
     } catch (e) {
       debugPrint('Export error: $e');
       if (mounted) {
@@ -739,7 +858,7 @@ class _CountingScreenState extends State<CountingScreen> {
               ),
               const SizedBox(height: 12),
               const Text(
-                'Your election data has been successfully exported to a CSV file.',
+                'Your election data has been successfully exported to an Excel file.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 14,
@@ -2279,4 +2398,20 @@ class _CountingScreenState extends State<CountingScreen> {
       ],
     );
   }
+}
+
+class _ExportCandidateRow {
+  final int slNo;
+  final String name;
+  final int cuVotes;
+  final int testVotes;
+  final int validVotes;
+
+  const _ExportCandidateRow({
+    required this.slNo,
+    required this.name,
+    required this.cuVotes,
+    required this.testVotes,
+    required this.validVotes,
+  });
 }
