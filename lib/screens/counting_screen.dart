@@ -60,6 +60,23 @@ class _CountingScreenState extends State<CountingScreen> {
   String _acAsNumber = AppConfig.defaultAcNumber;
   String _pcNumber = AppConfig.defaultPcNumber;
 
+  // ── Synchronized Scroll Controllers for Left Panels ──────────────────────
+  final ScrollController _candScrollController = ScrollController();
+  final ScrollController _cumScrollController = ScrollController();
+  bool _isSyncingScroll = false;
+
+  void _syncScroll(ScrollController source, ScrollController target) {
+    if (_isSyncingScroll) return;
+    if (!source.hasClients || !target.hasClients) return;
+    _isSyncingScroll = true;
+    final maxTarget = target.position.maxScrollExtent;
+    final offset = source.offset.clamp(0.0, maxTarget);
+    if ((target.offset - offset).abs() > 0.5) {
+      target.jumpTo(offset);
+    }
+    _isSyncingScroll = false;
+  }
+
   // ── Theme ─────────────────────────────────────────────────────────────────
   static const Color _primary = Color(0xFF1A1A42);
   static const Color _primaryLight = Color(0xFF3D3D7A);
@@ -85,6 +102,9 @@ class _CountingScreenState extends State<CountingScreen> {
   @override
   void initState() {
     super.initState();
+
+    _candScrollController.addListener(() => _syncScroll(_candScrollController, _cumScrollController));
+    _cumScrollController.addListener(() => _syncScroll(_cumScrollController, _candScrollController));
 
     // Create one CuConnectionService per CU.
     _cuServices = List.generate(4, (i) {
@@ -888,6 +908,8 @@ class _CountingScreenState extends State<CountingScreen> {
 
   @override
   void dispose() {
+    _candScrollController.dispose();
+    _cumScrollController.dispose();
     for (final sub in _cuSubs) {
       sub.cancel();
     }
@@ -1277,6 +1299,32 @@ class _CountingScreenState extends State<CountingScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final availableHeight = constraints.maxHeight;
+
+        // Shared geometry for strict row-by-row alignment between Constituency & Cumulative panels
+        final headerBarHeight = (38.0 * scale).clamp(32.0, 52.0);
+        final colHeaderHeight = (30.0 * scale).clamp(26.0, 42.0);
+        const listVerticalPadding = 8.0; // 4 top + 4 bottom
+        const cardBorderVertical = 4.0;  // 2 top + 2 bottom
+        const rowVerticalMarginTotal = 3.0; // 1.5 top + 1.5 bottom
+
+        final netAvailableForList = availableHeight - cardBorderVertical - headerBarHeight - colHeaderHeight - listVerticalPadding;
+
+        // Candidate count
+        final candCount = math.max(
+          _constituencyCandidates.length,
+          math.max(_cumulativeData.length, _candidateOrder.length),
+        );
+
+        final double rowHeight;
+        if (candCount > 0) {
+          final fitHeight = (netAvailableForList / candCount) - rowVerticalMarginTotal;
+          final minH = _fs(28.0, scale, min: 24.0, max: 48.0);
+          final maxH = (64.0 * scale).clamp(42.0, 84.0);
+          rowHeight = fitHeight.clamp(minH, maxH);
+        } else {
+          rowHeight = (42.0 * scale).clamp(32.0, 60.0);
+        }
+
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1291,7 +1339,13 @@ class _CountingScreenState extends State<CountingScreen> {
                     Expanded(
                       child: Padding(
                         padding: const EdgeInsets.only(right: 4),
-                        child: _buildCandidateInfoPanel(availableHeight, scale),
+                        child: _buildCandidateInfoPanel(
+                          availableHeight,
+                          scale,
+                          rowHeight,
+                          headerBarHeight,
+                          colHeaderHeight,
+                        ),
                       ),
                     ),
                     // LEFT-RIGHT: Cumulative Results
@@ -1301,6 +1355,9 @@ class _CountingScreenState extends State<CountingScreen> {
                         child: _buildCumulativeResultsPanel(
                           availableHeight,
                           scale,
+                          rowHeight,
+                          headerBarHeight,
+                          colHeaderHeight,
                         ),
                       ),
                     ),
@@ -1325,13 +1382,18 @@ class _CountingScreenState extends State<CountingScreen> {
   // TOP-LEFT: Candidate Information Panel
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Widget _buildCandidateInfoPanel(double availableHeight, double scale) {
+  Widget _buildCandidateInfoPanel(
+    double availableHeight,
+    double scale,
+    double rowHeight,
+    double headerBarHeight,
+    double colHeaderHeight,
+  ) {
     final headerFontSize = _fs(13.0, scale, min: 10, max: 26);
-    final nameFontSize = _fs(16.5, scale, min: 12.0, max: 32);
-    final candNumFontSize = _fs(17.0, scale, min: 12.5, max: 34);
-    final symbolSize = (36 * scale).clamp(24.0, 68.0);
-    final candColWidth = (54 * scale).clamp(40.0, 88.0);
-    final symbolColWidth = (symbolSize + 12 * scale).clamp(42.0, 88.0);
+    final nameFontSize = math.min(_fs(16.5, scale, min: 11.5, max: 30), rowHeight * 0.40);
+    final candNumFontSize = math.min(_fs(17.0, scale, min: 12.0, max: 32), rowHeight * 0.42);
+    final candColWidth = (54 * scale).clamp(38.0, 88.0);
+    final symbolColWidth = (rowHeight + 10 * scale).clamp(40.0, 88.0);
 
     return Container(
       decoration: BoxDecoration(
@@ -1348,11 +1410,11 @@ class _CountingScreenState extends State<CountingScreen> {
       ),
       child: Column(
         children: [
-          // Header bar
+          // Header bar — exact height match with Cumulative panel
           Container(
+            height: headerBarHeight,
             padding: EdgeInsets.symmetric(
               horizontal: (14 * scale).clamp(8.0, 24.0),
-              vertical: (9 * scale).clamp(5.0, 16.0),
             ),
             decoration: const BoxDecoration(
               color: _primary,
@@ -1362,6 +1424,7 @@ class _CountingScreenState extends State<CountingScreen> {
               ),
             ),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Icon(
                   Icons.how_to_vote_rounded,
@@ -1386,7 +1449,7 @@ class _CountingScreenState extends State<CountingScreen> {
                   Container(
                     padding: EdgeInsets.symmetric(
                       horizontal: (8 * scale).clamp(5.0, 14.0),
-                      vertical: (2 * scale).clamp(1.0, 6.0),
+                      vertical: (2 * scale).clamp(1.0, 4.0),
                     ),
                     decoration: BoxDecoration(
                       color: _white.withOpacity(0.15),
@@ -1405,17 +1468,18 @@ class _CountingScreenState extends State<CountingScreen> {
               ],
             ),
           ),
-          // Table header row
+          // Table header row — exact height match with Cumulative panel
           Container(
+            height: colHeaderHeight,
             padding: EdgeInsets.symmetric(
               horizontal: (10 * scale).clamp(6.0, 18.0),
-              vertical: (6 * scale).clamp(4.0, 12.0),
             ),
             decoration: const BoxDecoration(
               color: _headerLight,
               border: Border(bottom: BorderSide(color: _border, width: 1)),
             ),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 SizedBox(
                   width: candColWidth,
@@ -1479,9 +1543,10 @@ class _CountingScreenState extends State<CountingScreen> {
                     scale,
                   )
                 : ListView.builder(
+                    controller: _candScrollController,
                     padding: const EdgeInsets.symmetric(
                       vertical: 4,
-                      horizontal: 8,
+                      horizontal: 4,
                     ),
                     itemCount: _constituencyCandidates.length,
                     itemBuilder: (context, index) {
@@ -1489,11 +1554,11 @@ class _CountingScreenState extends State<CountingScreen> {
                       return _buildCandidateInfoRow(
                         c,
                         index,
+                        rowHeight,
                         candNumFontSize,
                         nameFontSize,
                         candColWidth,
                         symbolColWidth,
-                        symbolSize,
                         scale,
                       );
                     },
@@ -1507,13 +1572,15 @@ class _CountingScreenState extends State<CountingScreen> {
   Widget _buildCandidateInfoRow(
     CandidateInfo candidate,
     int index,
+    double rowHeight,
     double candNumFontSize,
     double nameFontSize,
     double candColWidth,
     double symbolColWidth,
-    double symbolSize,
     double scale,
   ) {
+    final symbolSize = (rowHeight - (6 * scale).clamp(4.0, 10.0)).clamp(18.0, 60.0);
+
     Widget symbolWidget;
     if (candidate.symbolPath.isNotEmpty) {
       try {
@@ -1547,16 +1614,17 @@ class _CountingScreenState extends State<CountingScreen> {
     }
 
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 2),
+      height: rowHeight,
+      margin: const EdgeInsets.symmetric(vertical: 1.5, horizontal: 2),
       padding: EdgeInsets.symmetric(
         horizontal: (10 * scale).clamp(6.0, 18.0),
-        vertical: (5 * scale).clamp(3.0, 10.0),
       ),
       decoration: BoxDecoration(
         color: index.isEven ? _bgCardAlt.withOpacity(0.6) : Colors.transparent,
         borderRadius: BorderRadius.circular(6),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           // 1. Candidate Number
           SizedBox(
@@ -1584,13 +1652,21 @@ class _CountingScreenState extends State<CountingScreen> {
                   color: _textPrimary,
                 ),
                 overflow: TextOverflow.ellipsis,
+                maxLines: 1,
               ),
             ),
           ),
           // 3. Symbol Image
           SizedBox(
             width: symbolColWidth,
-            child: Center(child: symbolWidget),
+            height: rowHeight,
+            child: Center(
+              child: SizedBox(
+                width: symbolSize,
+                height: symbolSize,
+                child: symbolWidget,
+              ),
+            ),
           ),
         ],
       ),
@@ -1601,14 +1677,16 @@ class _CountingScreenState extends State<CountingScreen> {
   // BOTTOM-LEFT: Cumulative Results Table
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Widget _buildCumulativeResultsPanel(double availableHeight, double scale) {
-    final candFontSize = _fs(18, scale, min: 13, max: 36);
-    final votesFontSize = _fs(19, scale, min: 13, max: 38);
+  Widget _buildCumulativeResultsPanel(
+    double availableHeight,
+    double scale,
+    double rowHeight,
+    double headerBarHeight,
+    double colHeaderHeight,
+  ) {
     final headerFontSize = _fs(13, scale, min: 10, max: 26);
-    final rowHeight = math.max(
-      (availableHeight * 0.042).clamp(32.0, 82.0),
-      votesFontSize * 2.15,
-    );
+    final candFontSize = math.min(_fs(17.0, scale, min: 12.0, max: 32), rowHeight * 0.42);
+    final votesFontSize = math.min(_fs(18.5, scale, min: 12.5, max: 34), rowHeight * 0.44);
 
     // Build ordered candidate list
     final List<String> orderedKeys = [];
@@ -1637,11 +1715,11 @@ class _CountingScreenState extends State<CountingScreen> {
       ),
       child: Column(
         children: [
-          // Header bar
+          // Header bar — exact height match with Candidate Info panel
           Container(
+            height: headerBarHeight,
             padding: EdgeInsets.symmetric(
               horizontal: (14 * scale).clamp(8.0, 24.0),
-              vertical: (9 * scale).clamp(5.0, 16.0),
             ),
             decoration: const BoxDecoration(
               color: _primaryLight,
@@ -1651,6 +1729,7 @@ class _CountingScreenState extends State<CountingScreen> {
               ),
             ),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Icon(
                   Icons.bar_chart_rounded,
@@ -1673,17 +1752,18 @@ class _CountingScreenState extends State<CountingScreen> {
               ],
             ),
           ),
-          // Table header row
+          // Table header row — exact height match with Candidate Info panel
           Container(
+            height: colHeaderHeight,
             padding: EdgeInsets.symmetric(
-              horizontal: (12 * scale).clamp(6.0, 20.0),
-              vertical: (6 * scale).clamp(4.0, 12.0),
+              horizontal: (10 * scale).clamp(6.0, 18.0),
             ),
             decoration: const BoxDecoration(
               color: _headerLight,
               border: Border(bottom: BorderSide(color: _border, width: 1)),
             ),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
                   flex: 2,
@@ -1744,7 +1824,11 @@ class _CountingScreenState extends State<CountingScreen> {
                     scale,
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    controller: _cumScrollController,
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 4,
+                      horizontal: 4,
+                    ),
                     itemCount: orderedKeys.length,
                     itemBuilder: (context, index) {
                       final key = orderedKeys[index];
@@ -1784,19 +1868,23 @@ class _CountingScreenState extends State<CountingScreen> {
   ) {
     return Container(
       height: rowHeight,
-      margin: const EdgeInsets.symmetric(vertical: 1, horizontal: 6),
-      padding: EdgeInsets.symmetric(horizontal: (6 * scale).clamp(4.0, 12.0)),
+      margin: const EdgeInsets.symmetric(vertical: 1.5, horizontal: 2),
+      padding: EdgeInsets.symmetric(
+        horizontal: (10 * scale).clamp(6.0, 18.0),
+      ),
       decoration: BoxDecoration(
-        color: index.isEven ? _bgCardAlt.withOpacity(0.5) : Colors.transparent,
-        borderRadius: BorderRadius.circular(5),
+        color: index.isEven ? _bgCardAlt.withOpacity(0.6) : Colors.transparent,
+        borderRadius: BorderRadius.circular(6),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(
             flex: 2,
             child: Text(
               candNum,
               overflow: TextOverflow.ellipsis,
+              maxLines: 1,
               style: TextStyle(
                 fontSize: candFontSize,
                 fontWeight: FontWeight.w700,
@@ -1810,7 +1898,7 @@ class _CountingScreenState extends State<CountingScreen> {
               child: Container(
                 padding: EdgeInsets.symmetric(
                   horizontal: (8 * scale).clamp(4.0, 14.0),
-                  vertical: (3 * scale).clamp(2.0, 6.0),
+                  vertical: (2 * scale).clamp(1.0, 4.0),
                 ),
                 decoration: BoxDecoration(
                   color: _primarySoft.withOpacity(0.75),
@@ -1837,7 +1925,7 @@ class _CountingScreenState extends State<CountingScreen> {
               child: Container(
                 padding: EdgeInsets.symmetric(
                   horizontal: (8 * scale).clamp(4.0, 14.0),
-                  vertical: (3 * scale).clamp(2.0, 6.0),
+                  vertical: (2 * scale).clamp(1.0, 4.0),
                 ),
                 decoration: BoxDecoration(
                   color: _primary.withOpacity(0.1),
