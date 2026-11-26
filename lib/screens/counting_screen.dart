@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
@@ -106,8 +106,12 @@ class _CountingScreenState extends State<CountingScreen> {
   void initState() {
     super.initState();
 
-    _candScrollController.addListener(() => _syncScroll(_candScrollController, _cumScrollController));
-    _cumScrollController.addListener(() => _syncScroll(_cumScrollController, _candScrollController));
+    _candScrollController.addListener(
+      () => _syncScroll(_candScrollController, _cumScrollController),
+    );
+    _cumScrollController.addListener(
+      () => _syncScroll(_cumScrollController, _candScrollController),
+    );
 
     // Create one CuConnectionService per CU.
     _cuServices = List.generate(4, (i) {
@@ -564,7 +568,11 @@ class _CountingScreenState extends State<CountingScreen> {
                   color: _headerLight,
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.file_download_rounded, color: _primary, size: 28),
+                child: const Icon(
+                  Icons.file_download_rounded,
+                  color: _primary,
+                  size: 28,
+                ),
               ),
               const SizedBox(height: 16),
               const Text(
@@ -619,11 +627,17 @@ class _CountingScreenState extends State<CountingScreen> {
                   onPressed: () => Navigator.pop(context),
                   style: TextButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                   ),
                   child: const Text(
                     'Cancel',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: _textMuted),
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: _textMuted,
+                    ),
                   ),
                 ),
               ),
@@ -688,7 +702,11 @@ class _CountingScreenState extends State<CountingScreen> {
                   ],
                 ),
               ),
-              const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: _textMuted),
+              const Icon(
+                Icons.arrow_forward_ios_rounded,
+                size: 14,
+                color: _textMuted,
+              ),
             ],
           ),
         ),
@@ -723,7 +741,8 @@ class _CountingScreenState extends State<CountingScreen> {
       processedKeys.add('${c.number}');
       processedKeys.add(c.name);
 
-      final votes = cumulativeMap[candKey] ??
+      final votes =
+          cumulativeMap[candKey] ??
           cumulativeMap['${c.number}'] ??
           cumulativeMap[c.name] ??
           _cumulativeData[candKey] ??
@@ -734,13 +753,15 @@ class _CountingScreenState extends State<CountingScreen> {
       const testVotes = 0;
       final validVotes = votes - testVotes;
 
-      exportRows.add(_ExportCandidateRow(
-        slNo: c.number,
-        name: c.name,
-        cuVotes: votes,
-        testVotes: testVotes,
-        validVotes: validVotes,
-      ));
+      exportRows.add(
+        _ExportCandidateRow(
+          slNo: c.number,
+          name: c.name,
+          cuVotes: votes,
+          testVotes: testVotes,
+          validVotes: validVotes,
+        ),
+      );
     }
 
     // Any additional candidates from _candidateOrder or cumulativeMap
@@ -762,13 +783,15 @@ class _CountingScreenState extends State<CountingScreen> {
       const testVotes = 0;
       final validVotes = votes - testVotes;
 
-      exportRows.add(_ExportCandidateRow(
-        slNo: slNo,
-        name: key,
-        cuVotes: votes,
-        testVotes: testVotes,
-        validVotes: validVotes,
-      ));
+      exportRows.add(
+        _ExportCandidateRow(
+          slNo: slNo,
+          name: key,
+          cuVotes: votes,
+          testVotes: testVotes,
+          validVotes: validVotes,
+        ),
+      );
     }
 
     exportRows.sort((a, b) => a.slNo.compareTo(b.slNo));
@@ -785,7 +808,8 @@ class _CountingScreenState extends State<CountingScreen> {
             iconColor: const Color(0xFFD97706),
             iconBgColor: const Color(0xFFFEF3C7),
             title: 'No Data Available',
-            description: 'There is no candidate or voting data available to export.',
+            description:
+                'There is no candidate or voting data available to export.',
           );
         }
         return;
@@ -800,7 +824,9 @@ class _CountingScreenState extends State<CountingScreen> {
         TextCellValue('Sl. No. of candidate'),
         TextCellValue('Name of candidate'),
         TextCellValue('Number of votes as displayed on CU'),
-        TextCellValue('Number of test votes to be deducted as per item5ofPartI'),
+        TextCellValue(
+          'Number of test votes to be deducted as per item5ofPartI',
+        ),
         TextCellValue('Number of valid votes. (3-4)'),
       ]);
 
@@ -841,8 +867,14 @@ class _CountingScreenState extends State<CountingScreen> {
           await getDownloadsDirectory() ??
           await getApplicationDocumentsDirectory();
       final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-      final xlsxFilePath = p.join(directory.path, 'election_data_$timestamp.xlsx');
-      final csvFilePath = p.join(directory.path, 'election_data_$timestamp.csv');
+      final xlsxFilePath = p.join(
+        directory.path,
+        'election_data_$timestamp.xlsx',
+      );
+      final csvFilePath = p.join(
+        directory.path,
+        'election_data_$timestamp.csv',
+      );
 
       final fileBytes = excel.save();
       if (fileBytes != null) {
@@ -869,17 +901,16 @@ class _CountingScreenState extends State<CountingScreen> {
           row.validVotes,
         ]);
       }
-      csvData.add([
-        'Total',
-        '',
-        totalCuVotes,
-        0,
-        totalValidVotes,
-      ]);
+      csvData.add(['Total', '', totalCuVotes, 0, totalValidVotes]);
       final csv = const ListToCsvConverter().convert(csvData);
       await File(csvFilePath).writeAsString(csv);
 
-      if (mounted) _showExportSuccessDialog(xlsxFilePath, exportRows.length, formatName: 'Excel (.xlsx)');
+      if (mounted)
+        _showExportSuccessDialog(
+          xlsxFilePath,
+          exportRows.length,
+          formatName: 'Excel (.xlsx)',
+        );
     } catch (e) {
       debugPrint('Export Excel error: $e');
       if (mounted) {
@@ -905,14 +936,18 @@ class _CountingScreenState extends State<CountingScreen> {
             iconColor: const Color(0xFFD97706),
             iconBgColor: const Color(0xFFFEF3C7),
             title: 'No Data Available',
-            description: 'There is no candidate or voting data available to export.',
+            description:
+                'There is no candidate or voting data available to export.',
           );
         }
         return;
       }
 
       final totalCuVotes = exportRows.fold(0, (sum, r) => sum + r.cuVotes);
-      final totalValidVotes = exportRows.fold(0, (sum, r) => sum + r.validVotes);
+      final totalValidVotes = exportRows.fold(
+        0,
+        (sum, r) => sum + r.validVotes,
+      );
 
       final pdf = pw.Document();
 
@@ -949,11 +984,23 @@ class _CountingScreenState extends State<CountingScreen> {
                   // Header Row 1
                   pw.TableRow(
                     children: [
-                      _buildPdfTableCell('Sl. No. of\ncandidate', isHeader: true),
+                      _buildPdfTableCell(
+                        'Sl. No. of\ncandidate',
+                        isHeader: true,
+                      ),
                       _buildPdfTableCell('Name of\ncandidate', isHeader: true),
-                      _buildPdfTableCell('Number of votes\nas displayed on\nCU', isHeader: true),
-                      _buildPdfTableCell('Number of\ntest votes to be\ndeducted as per\nitem5ofPartI', isHeader: true),
-                      _buildPdfTableCell('Number of valid\nvotes. (3-4)', isHeader: true),
+                      _buildPdfTableCell(
+                        'Number of votes\nas displayed on\nCU',
+                        isHeader: true,
+                      ),
+                      _buildPdfTableCell(
+                        'Number of\ntest votes to be\ndeducted as per\nitem5ofPartI',
+                        isHeader: true,
+                      ),
+                      _buildPdfTableCell(
+                        'Number of valid\nvotes. (3-4)',
+                        isHeader: true,
+                      ),
                     ],
                   ),
                   // Header Row 2 (Column numbering: 1, 2, 3, 4, 5)
@@ -972,9 +1019,18 @@ class _CountingScreenState extends State<CountingScreen> {
                       children: [
                         _buildPdfTableCell('${r.slNo}.'),
                         _buildPdfTableCell(r.name),
-                        _buildPdfTableCell('${r.cuVotes}', align: pw.Alignment.center),
-                        _buildPdfTableCell('${r.testVotes}', align: pw.Alignment.center),
-                        _buildPdfTableCell('${r.validVotes}', align: pw.Alignment.center),
+                        _buildPdfTableCell(
+                          '${r.cuVotes}',
+                          align: pw.Alignment.center,
+                        ),
+                        _buildPdfTableCell(
+                          '${r.testVotes}',
+                          align: pw.Alignment.center,
+                        ),
+                        _buildPdfTableCell(
+                          '${r.validVotes}',
+                          align: pw.Alignment.center,
+                        ),
                       ],
                     );
                   }),
@@ -983,9 +1039,21 @@ class _CountingScreenState extends State<CountingScreen> {
                     children: [
                       _buildPdfTableCell('Total', isBold: true),
                       _buildPdfTableCell('', isBold: true),
-                      _buildPdfTableCell('$totalCuVotes', isBold: true, align: pw.Alignment.center),
-                      _buildPdfTableCell('0', isBold: true, align: pw.Alignment.center),
-                      _buildPdfTableCell('$totalValidVotes', isBold: true, align: pw.Alignment.center),
+                      _buildPdfTableCell(
+                        '$totalCuVotes',
+                        isBold: true,
+                        align: pw.Alignment.center,
+                      ),
+                      _buildPdfTableCell(
+                        '0',
+                        isBold: true,
+                        align: pw.Alignment.center,
+                      ),
+                      _buildPdfTableCell(
+                        '$totalValidVotes',
+                        isBold: true,
+                        align: pw.Alignment.center,
+                      ),
                     ],
                   ),
                 ],
@@ -999,12 +1067,20 @@ class _CountingScreenState extends State<CountingScreen> {
           await getDownloadsDirectory() ??
           await getApplicationDocumentsDirectory();
       final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-      final pdfFilePath = p.join(directory.path, 'election_data_$timestamp.pdf');
+      final pdfFilePath = p.join(
+        directory.path,
+        'election_data_$timestamp.pdf',
+      );
 
       final pdfBytes = await pdf.save();
       await File(pdfFilePath).writeAsBytes(pdfBytes);
 
-      if (mounted) _showExportSuccessDialog(pdfFilePath, exportRows.length, formatName: 'PDF (.pdf)');
+      if (mounted)
+        _showExportSuccessDialog(
+          pdfFilePath,
+          exportRows.length,
+          formatName: 'PDF (.pdf)',
+        );
     } catch (e) {
       debugPrint('Export PDF error: $e');
       if (mounted) {
@@ -1031,10 +1107,14 @@ class _CountingScreenState extends State<CountingScreen> {
       padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 5),
       child: pw.Text(
         text,
-        textAlign: align == pw.Alignment.center ? pw.TextAlign.center : pw.TextAlign.left,
+        textAlign: align == pw.Alignment.center
+            ? pw.TextAlign.center
+            : pw.TextAlign.left,
         style: pw.TextStyle(
           fontSize: 10,
-          fontWeight: (isHeader || isBold) ? pw.FontWeight.bold : pw.FontWeight.normal,
+          fontWeight: (isHeader || isBold)
+              ? pw.FontWeight.bold
+              : pw.FontWeight.normal,
           color: PdfColors.black,
         ),
       ),
@@ -1151,7 +1231,11 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  void _showExportSuccessDialog(String filePath, int recordCount, {String formatName = 'Excel'}) {
+  void _showExportSuccessDialog(
+    String filePath,
+    int recordCount, {
+    String formatName = 'Excel',
+  }) {
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -1751,29 +1835,10 @@ class _CountingScreenState extends State<CountingScreen> {
         final availableHeight = constraints.maxHeight;
 
         // Shared geometry for strict row-by-row alignment between Constituency & Cumulative panels
-        final headerBarHeight = (38.0 * scale).clamp(32.0, 52.0);
-        final colHeaderHeight = (30.0 * scale).clamp(26.0, 42.0);
-        const listVerticalPadding = 8.0; // 4 top + 4 bottom
-        const cardBorderVertical = 4.0;  // 2 top + 2 bottom
-        const rowVerticalMarginTotal = 3.0; // 1.5 top + 1.5 bottom
-
-        final netAvailableForList = availableHeight - cardBorderVertical - headerBarHeight - colHeaderHeight - listVerticalPadding;
-
-        // Candidate count
-        final candCount = math.max(
-          _constituencyCandidates.length,
-          math.max(_cumulativeData.length, _candidateOrder.length),
-        );
-
-        final double rowHeight;
-        if (candCount > 0) {
-          final fitHeight = (netAvailableForList / candCount) - rowVerticalMarginTotal;
-          final minH = _fs(28.0, scale, min: 24.0, max: 48.0);
-          final maxH = (64.0 * scale).clamp(42.0, 84.0);
-          rowHeight = fitHeight.clamp(minH, maxH);
-        } else {
-          rowHeight = (42.0 * scale).clamp(32.0, 60.0);
-        }
+        final headerBarHeight = (44.0 * scale).clamp(38.0, 60.0);
+        final colHeaderHeight = (38.0 * scale).clamp(32.0, 52.0);
+        // Taller row height for larger, prominent symbols and clear readability
+        final rowHeight = (64.0 * scale).clamp(52.0, 96.0);
 
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1839,11 +1904,13 @@ class _CountingScreenState extends State<CountingScreen> {
     double headerBarHeight,
     double colHeaderHeight,
   ) {
-    final headerFontSize = _fs(13.0, scale, min: 10, max: 26);
-    final nameFontSize = math.min(_fs(16.5, scale, min: 11.5, max: 30), rowHeight * 0.40);
-    final candNumFontSize = math.min(_fs(17.0, scale, min: 12.0, max: 32), rowHeight * 0.42);
-    final candColWidth = (54 * scale).clamp(38.0, 88.0);
-    final symbolColWidth = (rowHeight + 10 * scale).clamp(40.0, 88.0);
+    // Unified larger font size for all headers and headings
+    final headerFontSize = _fs(15.5, scale, min: 13.0, max: 30);
+    // Larger responsive fonts inside the table
+    final nameFontSize = _fs(21.0, scale, min: 16.0, max: 40);
+    final candNumFontSize = _fs(18.5, scale, min: 14.0, max: 36);
+    final candColWidth = (56 * scale).clamp(42.0, 92.0);
+    final symbolColWidth = (rowHeight + 6 * scale).clamp(54.0, 105.0);
 
     return Container(
       decoration: BoxDecoration(
@@ -1860,7 +1927,7 @@ class _CountingScreenState extends State<CountingScreen> {
       ),
       child: Column(
         children: [
-          // Header bar — exact height match with Cumulative panel
+          // Header bar — exact height and font size match with Cumulative panel
           Container(
             height: headerBarHeight,
             padding: EdgeInsets.symmetric(
@@ -1878,16 +1945,16 @@ class _CountingScreenState extends State<CountingScreen> {
               children: [
                 Icon(
                   Icons.how_to_vote_rounded,
-                  size: _fs(15, scale, min: 12, max: 28),
+                  size: _fs(18, scale, min: 14, max: 32),
                   color: _white,
                 ),
-                const SizedBox(width: 7),
+                const SizedBox(width: 8),
                 Flexible(
                   child: Text(
                     'Candidate Information',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: _fs(13, scale, min: 10, max: 26),
+                      fontSize: headerFontSize,
                       fontWeight: FontWeight.w700,
                       color: _white,
                       letterSpacing: 0.2,
@@ -1895,11 +1962,11 @@ class _CountingScreenState extends State<CountingScreen> {
                   ),
                 ),
                 if (_constituencyCandidates.isNotEmpty) ...[
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 8),
                   Container(
                     padding: EdgeInsets.symmetric(
                       horizontal: (8 * scale).clamp(5.0, 14.0),
-                      vertical: (2 * scale).clamp(1.0, 4.0),
+                      vertical: (3 * scale).clamp(1.5, 6.0),
                     ),
                     decoration: BoxDecoration(
                       color: _white.withOpacity(0.15),
@@ -1908,7 +1975,7 @@ class _CountingScreenState extends State<CountingScreen> {
                     child: Text(
                       '${_constituencyCandidates.length} candidates',
                       style: TextStyle(
-                        fontSize: _fs(11, scale, min: 8.5, max: 22),
+                        fontSize: _fs(12, scale, min: 9.5, max: 24),
                         fontWeight: FontWeight.w600,
                         color: _white,
                       ),
@@ -1918,7 +1985,7 @@ class _CountingScreenState extends State<CountingScreen> {
               ],
             ),
           ),
-          // Table header row — exact height match with Cumulative panel
+          // Table header row — exact height and font size match with Cumulative panel
           Container(
             height: colHeaderHeight,
             padding: EdgeInsets.symmetric(
@@ -1937,7 +2004,7 @@ class _CountingScreenState extends State<CountingScreen> {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      'CANDIDATE',
+                      'CAND',
                       style: TextStyle(
                         fontSize: headerFontSize,
                         fontWeight: FontWeight.w700,
@@ -2029,7 +2096,10 @@ class _CountingScreenState extends State<CountingScreen> {
     double symbolColWidth,
     double scale,
   ) {
-    final symbolSize = (rowHeight - (6 * scale).clamp(4.0, 10.0)).clamp(18.0, 60.0);
+    final symbolSize = (rowHeight - (6 * scale).clamp(4.0, 10.0)).clamp(
+      30.0,
+      84.0,
+    );
 
     Widget symbolWidget;
     if (candidate.symbolPath.isNotEmpty) {
@@ -2065,10 +2135,8 @@ class _CountingScreenState extends State<CountingScreen> {
 
     return Container(
       height: rowHeight,
-      margin: const EdgeInsets.symmetric(vertical: 1.5, horizontal: 2),
-      padding: EdgeInsets.symmetric(
-        horizontal: (10 * scale).clamp(6.0, 18.0),
-      ),
+      margin: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+      padding: EdgeInsets.symmetric(horizontal: (10 * scale).clamp(6.0, 18.0)),
       decoration: BoxDecoration(
         color: index.isEven ? _bgCardAlt.withOpacity(0.6) : Colors.transparent,
         borderRadius: BorderRadius.circular(6),
@@ -2102,7 +2170,7 @@ class _CountingScreenState extends State<CountingScreen> {
                   color: _textPrimary,
                 ),
                 overflow: TextOverflow.ellipsis,
-                maxLines: 1,
+                maxLines: 2,
               ),
             ),
           ),
@@ -2134,9 +2202,11 @@ class _CountingScreenState extends State<CountingScreen> {
     double headerBarHeight,
     double colHeaderHeight,
   ) {
-    final headerFontSize = _fs(13, scale, min: 10, max: 26);
-    final candFontSize = math.min(_fs(17.0, scale, min: 12.0, max: 32), rowHeight * 0.42);
-    final votesFontSize = math.min(_fs(18.5, scale, min: 12.5, max: 34), rowHeight * 0.44);
+    // Unified larger font size for all headers and headings!
+    final headerFontSize = _fs(15.5, scale, min: 13.0, max: 30);
+    // Larger responsive fonts inside the table
+    final candFontSize = _fs(18.5, scale, min: 14.0, max: 36);
+    final votesFontSize = _fs(19.0, scale, min: 14.5, max: 38);
 
     // Build ordered candidate list
     final List<String> orderedKeys = [];
@@ -2165,7 +2235,7 @@ class _CountingScreenState extends State<CountingScreen> {
       ),
       child: Column(
         children: [
-          // Header bar — exact height match with Candidate Info panel
+          // Header bar — exact height and font size match with Candidate Info panel
           Container(
             height: headerBarHeight,
             padding: EdgeInsets.symmetric(
@@ -2183,16 +2253,16 @@ class _CountingScreenState extends State<CountingScreen> {
               children: [
                 Icon(
                   Icons.bar_chart_rounded,
-                  size: _fs(15, scale, min: 12, max: 28),
+                  size: _fs(18, scale, min: 14, max: 32),
                   color: _white,
                 ),
-                const SizedBox(width: 7),
+                const SizedBox(width: 8),
                 Flexible(
                   child: Text(
                     'Cumulative Results',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: _fs(13, scale, min: 10, max: 26),
+                      fontSize: headerFontSize,
                       fontWeight: FontWeight.w700,
                       color: _white,
                       letterSpacing: 0.2,
@@ -2202,7 +2272,7 @@ class _CountingScreenState extends State<CountingScreen> {
               ],
             ),
           ),
-          // Table header row — exact height match with Candidate Info panel
+          // Table header row — exact height and font size match with Candidate Info panel
           Container(
             height: colHeaderHeight,
             padding: EdgeInsets.symmetric(
@@ -2236,7 +2306,7 @@ class _CountingScreenState extends State<CountingScreen> {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.center,
                     child: Text(
-                      'CURR. ROUND',
+                      'CUR. ROUND',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: headerFontSize,
@@ -2318,10 +2388,8 @@ class _CountingScreenState extends State<CountingScreen> {
   ) {
     return Container(
       height: rowHeight,
-      margin: const EdgeInsets.symmetric(vertical: 1.5, horizontal: 2),
-      padding: EdgeInsets.symmetric(
-        horizontal: (10 * scale).clamp(6.0, 18.0),
-      ),
+      margin: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+      padding: EdgeInsets.symmetric(horizontal: (10 * scale).clamp(6.0, 18.0)),
       decoration: BoxDecoration(
         color: index.isEven ? _bgCardAlt.withOpacity(0.6) : Colors.transparent,
         borderRadius: BorderRadius.circular(6),
@@ -2348,7 +2416,7 @@ class _CountingScreenState extends State<CountingScreen> {
               child: Container(
                 padding: EdgeInsets.symmetric(
                   horizontal: (8 * scale).clamp(4.0, 14.0),
-                  vertical: (2 * scale).clamp(1.0, 4.0),
+                  vertical: (3 * scale).clamp(1.5, 6.0),
                 ),
                 decoration: BoxDecoration(
                   color: _primarySoft.withOpacity(0.75),
@@ -2375,7 +2443,7 @@ class _CountingScreenState extends State<CountingScreen> {
               child: Container(
                 padding: EdgeInsets.symmetric(
                   horizontal: (8 * scale).clamp(4.0, 14.0),
-                  vertical: (2 * scale).clamp(1.0, 4.0),
+                  vertical: (3 * scale).clamp(1.5, 6.0),
                 ),
                 decoration: BoxDecoration(
                   color: _primary.withOpacity(0.1),
