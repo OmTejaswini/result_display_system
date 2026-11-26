@@ -37,11 +37,12 @@ class AppConfig {
   // ── Constituency data file ───────────────────────────────────
   /// Absolute path to Constituency.dat file.
   /// Leave empty to let the app search the executable's directory.
-  static const String constituencyDatPath = '';
+  static const String constituencyDatPath =
+      r'C:\Users\PDIC1\Downloads\Constituency.dat';
 
   /// Absolute path to the VVPAT symbol images directory.
   /// Leave empty to let the app search the executable's directory.
-  static const String symbolImagesDir = '';
+  static const String symbolImagesDir = r'C:\Users\PDIC1\Downloads\VVPAT_Slips';
 
   // ── Header Display ───────────────────────────────────────────
   static const String defaultAcNumber = '001';
