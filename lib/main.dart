@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'app_config.dart';
 import 'screens/mode_selection_screen.dart';
 
-void main() {
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await AppConfig.loadExternalConfig();
   runApp(const MyApp());
 }
 
