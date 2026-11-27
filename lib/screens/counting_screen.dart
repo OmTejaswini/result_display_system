@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
@@ -1838,7 +1838,7 @@ class _CountingScreenState extends State<CountingScreen> {
         final headerBarHeight = (44.0 * scale).clamp(38.0, 60.0);
         final colHeaderHeight = (38.0 * scale).clamp(32.0, 52.0);
         // Taller row height for larger, prominent symbols and clear readability
-        final rowHeight = (64.0 * scale).clamp(52.0, 96.0);
+        final rowHeight = (76.0 * scale).clamp(62.0, 110.0);
 
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1909,8 +1909,9 @@ class _CountingScreenState extends State<CountingScreen> {
     // Larger responsive fonts inside the table
     final nameFontSize = _fs(21.0, scale, min: 16.0, max: 40);
     final candNumFontSize = _fs(18.5, scale, min: 14.0, max: 36);
-    final candColWidth = (56 * scale).clamp(42.0, 92.0);
-    final symbolColWidth = (rowHeight + 6 * scale).clamp(54.0, 105.0);
+    final candColWidth = (48 * scale).clamp(36.0, 76.0);
+    final symbolSize = (rowHeight - (4 * scale).clamp(2.0, 8.0)).clamp(48.0, 104.0);
+    final symbolColWidth = (symbolSize + (8 * scale).clamp(4.0, 14.0)).clamp(56.0, 118.0);
 
     return Container(
       decoration: BoxDecoration(
@@ -2015,8 +2016,9 @@ class _CountingScreenState extends State<CountingScreen> {
                 ),
                 Expanded(
                   child: Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: (8 * scale).clamp(4.0, 14.0),
+                    padding: EdgeInsets.only(
+                      left: (6 * scale).clamp(3.0, 10.0),
+                      right: (4 * scale).clamp(2.0, 6.0),
                     ),
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
@@ -2096,9 +2098,9 @@ class _CountingScreenState extends State<CountingScreen> {
     double symbolColWidth,
     double scale,
   ) {
-    final symbolSize = (rowHeight - (6 * scale).clamp(4.0, 10.0)).clamp(
-      30.0,
-      84.0,
+    final symbolSize = (rowHeight - (4 * scale).clamp(2.0, 8.0)).clamp(
+      48.0,
+      104.0,
     );
 
     Widget symbolWidget;
@@ -2159,8 +2161,9 @@ class _CountingScreenState extends State<CountingScreen> {
           // 2. Candidate Name
           Expanded(
             child: Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: (8 * scale).clamp(4.0, 14.0),
+              padding: EdgeInsets.only(
+                left: (6 * scale).clamp(3.0, 10.0),
+                right: (4 * scale).clamp(2.0, 6.0),
               ),
               child: Text(
                 candidate.name,
@@ -2416,7 +2419,7 @@ class _CountingScreenState extends State<CountingScreen> {
               child: Container(
                 padding: EdgeInsets.symmetric(
                   horizontal: (8 * scale).clamp(4.0, 14.0),
-                  vertical: (3 * scale).clamp(1.5, 6.0),
+                  vertical: (5 * scale).clamp(2.5, 9.0),
                 ),
                 decoration: BoxDecoration(
                   color: _primarySoft.withOpacity(0.75),
@@ -2443,7 +2446,7 @@ class _CountingScreenState extends State<CountingScreen> {
               child: Container(
                 padding: EdgeInsets.symmetric(
                   horizontal: (8 * scale).clamp(4.0, 14.0),
-                  vertical: (3 * scale).clamp(1.5, 6.0),
+                  vertical: (5 * scale).clamp(2.5, 9.0),
                 ),
                 decoration: BoxDecoration(
                   color: _primary.withOpacity(0.1),
