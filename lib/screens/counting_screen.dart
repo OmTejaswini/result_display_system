@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'dart:async';
 import 'dart:io';
@@ -242,8 +242,8 @@ class _CountingScreenState extends State<CountingScreen> {
   }
 
   Widget _buildAutoScrollButton(double scale) {
-    final btnSize = (30 * scale).clamp(24.0, 42.0);
-    final iconSize = (17 * scale).clamp(13.0, 24.0);
+    final btnSize = (28 * scale).clamp(22.0, 38.0);
+    final iconSize = (16 * scale).clamp(13.0, 22.0);
     final isRunning = _isAutoScrollEnabled;
 
     return Tooltip(
@@ -261,27 +261,31 @@ class _CountingScreenState extends State<CountingScreen> {
             width: btnSize,
             height: btnSize,
             decoration: BoxDecoration(
-              color: isRunning ? _success : _white,
+              color: isRunning
+                  ? _primaryLight
+                  : _primarySofter,
               shape: BoxShape.circle,
               border: Border.all(
-                color: isRunning ? _success : _primaryLight.withOpacity(0.4),
-                width: 1.5,
+                color: isRunning
+                    ? _primary
+                    : _border.withOpacity(0.8),
+                width: 1.2,
               ),
               boxShadow: [
                 BoxShadow(
                   color: isRunning
-                      ? _success.withOpacity(0.4)
-                      : Colors.black.withOpacity(0.12),
-                  blurRadius: isRunning ? 8 : 4,
-                  offset: const Offset(0, 2),
+                      ? _primary.withOpacity(0.20)
+                      : Colors.black.withOpacity(0.04),
+                  blurRadius: isRunning ? 6 : 3,
+                  offset: const Offset(0, 1),
                 ),
               ],
             ),
             child: Center(
               child: Icon(
-                isRunning ? Icons.pause_rounded : Icons.swap_vert_rounded,
+                isRunning ? Icons.pause_rounded : Icons.play_arrow_rounded,
                 size: iconSize,
-                color: isRunning ? _white : _primary,
+                color: isRunning ? _white : _primaryLight,
               ),
             ),
           ),
@@ -2048,7 +2052,7 @@ class _CountingScreenState extends State<CountingScreen> {
 
         // Shared geometry for strict row-by-row alignment between Constituency & Cumulative panels
         final headerBarHeight = (44.0 * scale).clamp(38.0, 60.0);
-        final colHeaderHeight = (38.0 * scale).clamp(32.0, 52.0);
+        final colHeaderHeight = (46.0 * scale).clamp(40.0, 64.0);
         // Taller row height for larger, prominent symbols and clear readability
         final rowHeight = (76.0 * scale).clamp(62.0, 110.0);
 
@@ -2551,12 +2555,15 @@ class _CountingScreenState extends State<CountingScreen> {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.center,
                     child: Text(
-                      'CUR. ROUND',
+                      'CURRENT ROUND\nVOTES',
                       textAlign: TextAlign.center,
+                      softWrap: true,
+                      maxLines: 2,
                       style: TextStyle(
                         fontSize: headerFontSize,
                         fontWeight: FontWeight.w700,
                         color: _primary,
+                        height: 1.15,
                       ),
                     ),
                   ),
@@ -2567,12 +2574,15 @@ class _CountingScreenState extends State<CountingScreen> {
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.center,
                     child: Text(
-                      'TOTAL',
+                      'TOTAL\nVOTES',
                       textAlign: TextAlign.center,
+                      softWrap: true,
+                      maxLines: 2,
                       style: TextStyle(
                         fontSize: headerFontSize,
                         fontWeight: FontWeight.w700,
                         color: _primary,
+                        height: 1.15,
                       ),
                     ),
                   ),
