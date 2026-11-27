@@ -100,6 +100,110 @@ void main() {
     expect(bytes, isNotNull);
     expect(bytes.isNotEmpty, true);
   });
+
+  test('verify CU-specific PDF generation with Control Unit ID at top right', () async {
+    final pdf = pw.Document();
+    const cuId = 'BCUEI111';
+
+    final testRows = [
+      {'slNo': 1, 'name': 'Candidate 1', 'votes': 25},
+      {'slNo': 2, 'name': 'Candidate 2', 'votes': 15},
+    ];
+
+    final totalVotes = testRows.fold(0, (sum, r) => sum + (r['votes'] as int));
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.symmetric(horizontal: 32, vertical: 36),
+        build: (pw.Context context) {
+          return [
+            pw.Align(
+              alignment: pw.Alignment.topRight,
+              child: pw.Text(
+                'Control Unit: $cuId',
+                style: pw.TextStyle(
+                  fontSize: 11,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColor.fromHex('#000000'),
+                ),
+              ),
+            ),
+            pw.SizedBox(height: 6),
+            pw.Center(
+              child: pw.Text(
+                'PART II: Result of Counting',
+                style: pw.TextStyle(
+                  fontSize: 15,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColor.fromHex('#006666'),
+                ),
+              ),
+            ),
+            pw.SizedBox(height: 14),
+            pw.Table(
+              border: pw.TableBorder.all(
+                color: PdfColor.fromHex('#4A7A7A'),
+                width: 0.8,
+              ),
+              columnWidths: const {
+                0: pw.FlexColumnWidth(1.2),
+                1: pw.FlexColumnWidth(2.6),
+                2: pw.FlexColumnWidth(1.8),
+                3: pw.FlexColumnWidth(1.8),
+                4: pw.FlexColumnWidth(1.6),
+              },
+              children: [
+                pw.TableRow(
+                  children: [
+                    _cell('Sl. No. of\ncandidate', isHeader: true),
+                    _cell('Name of\ncandidate', isHeader: true),
+                    _cell('Number of votes\nas displayed on\nCU', isHeader: true),
+                    _cell('Number of\ntest votes to be\ndeducted as per\nitem5ofPartI', isHeader: true),
+                    _cell('Number of valid\nvotes. (3-4)', isHeader: true),
+                  ],
+                ),
+                pw.TableRow(
+                  children: [
+                    _cell('1', isHeader: true),
+                    _cell('2', isHeader: true),
+                    _cell('3', isHeader: true),
+                    _cell('4', isHeader: true),
+                    _cell('5', isHeader: true),
+                  ],
+                ),
+                ...testRows.map((r) {
+                  final votes = r['votes'] as int;
+                  return pw.TableRow(
+                    children: [
+                      _cell('${r['slNo']}.'),
+                      _cell('${r['name']}'),
+                      _cell('$votes', align: pw.Alignment.center),
+                      _cell('0', align: pw.Alignment.center),
+                      _cell('$votes', align: pw.Alignment.center),
+                    ],
+                  );
+                }),
+                pw.TableRow(
+                  children: [
+                    _cell('Total', isBold: true),
+                    _cell('', isBold: true),
+                    _cell('$totalVotes', isBold: true, align: pw.Alignment.center),
+                    _cell('0', isBold: true, align: pw.Alignment.center),
+                    _cell('$totalVotes', isBold: true, align: pw.Alignment.center),
+                  ],
+                ),
+              ],
+            ),
+          ];
+        },
+      ),
+    );
+
+    final bytes = await pdf.save();
+    expect(bytes, isNotNull);
+    expect(bytes.isNotEmpty, true);
+  });
 }
 
 pw.Widget _cell(

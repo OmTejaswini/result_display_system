@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'dart:async';
 import 'dart:io';
@@ -1008,6 +1008,107 @@ class _CountingScreenState extends State<CountingScreen> {
     return exportRows;
   }
 
+  Future<List<_ExportCandidateRow>> _getCuExportCandidateRows(
+    int cuIndex,
+  ) async {
+    final cuIdentifier = _getCuIdentifier(cuIndex);
+
+    // 1. Fetch CU specific candidate votes from DB if available
+    Map<String, int> cuVotesMap = {};
+    try {
+      final allCuResults = await _database.getAllCuCandidateResults();
+      if (allCuResults.containsKey(cuIdentifier)) {
+        cuVotesMap.addAll(allCuResults[cuIdentifier]!);
+      }
+    } catch (e) {
+      debugPrint('Export fetch CU results error: $e');
+    }
+
+    // Merge with in-memory _cuResultsByCuId for this CU identifier
+    if (_cuResultsByCuId.containsKey(cuIdentifier)) {
+      for (final entry in _cuResultsByCuId[cuIdentifier]!.entries) {
+        cuVotesMap[entry.key] = entry.value;
+      }
+    }
+
+    // Merge with in-memory _cuVotes for this cuIndex
+    if (cuIndex >= 0 && cuIndex < _cuVotes.length) {
+      for (final entry in _cuVotes[cuIndex].entries) {
+        cuVotesMap[entry.key] = entry.value;
+      }
+    }
+
+    // If no candidate votes have been recorded for this CU, return empty
+    if (cuVotesMap.isEmpty) {
+      return [];
+    }
+
+    final List<_ExportCandidateRow> exportRows = [];
+    final Set<String> processedKeys = {};
+
+    // From constituency candidates
+    for (final c in _constituencyCandidates) {
+      final candKey = 'CAND-${c.number}';
+      processedKeys.add(candKey);
+      processedKeys.add('${c.number}');
+      processedKeys.add(c.name);
+
+      final votes =
+          cuVotesMap[candKey] ??
+          cuVotesMap['${c.number}'] ??
+          cuVotesMap[c.name] ??
+          0;
+
+      const testVotes = 0;
+      final validVotes = votes - testVotes;
+
+      exportRows.add(
+        _ExportCandidateRow(
+          slNo: c.number,
+          name: c.name,
+          cuVotes: votes,
+          testVotes: testVotes,
+          validVotes: validVotes,
+        ),
+      );
+    }
+
+    // Any additional candidates from _candidateOrder or cuVotesMap
+    final remainingKeys = <String>[];
+    for (final key in _candidateOrder) {
+      if (!processedKeys.contains(key) && cuVotesMap.containsKey(key)) {
+        remainingKeys.add(key);
+      }
+    }
+    for (final key in cuVotesMap.keys) {
+      if (!processedKeys.contains(key) && !remainingKeys.contains(key)) {
+        remainingKeys.add(key);
+      }
+    }
+
+    for (int i = 0; i < remainingKeys.length; i++) {
+      final key = remainingKeys[i];
+      final numStr = key.startsWith('CAND-') ? key.substring(5) : key;
+      final slNo = int.tryParse(numStr) ?? (exportRows.length + 1);
+      final votes = cuVotesMap[key] ?? 0;
+      const testVotes = 0;
+      final validVotes = votes - testVotes;
+
+      exportRows.add(
+        _ExportCandidateRow(
+          slNo: slNo,
+          name: key,
+          cuVotes: votes,
+          testVotes: testVotes,
+          validVotes: validVotes,
+        ),
+      );
+    }
+
+    exportRows.sort((a, b) => a.slNo.compareTo(b.slNo));
+    return exportRows;
+  }
+
   Future<void> _exportToExcel() async {
     try {
       final exportRows = await _getExportCandidateRows();
@@ -1136,9 +1237,13 @@ class _CountingScreenState extends State<CountingScreen> {
     }
   }
 
-  Future<void> _exportToPdf() async {
+  Future<void> _exportToPdf({int? cuIndex, String? cuLabel}) async {
     try {
-      final exportRows = await _getExportCandidateRows();
+      final isCuExport = cuIndex != null;
+      final exportRows = isCuExport
+          ? await _getCuExportCandidateRows(cuIndex)
+          : await _getExportCandidateRows();
+
       if (exportRows.isEmpty) {
         if (mounted) {
           _showExportDialog(
@@ -1146,8 +1251,9 @@ class _CountingScreenState extends State<CountingScreen> {
             iconColor: const Color(0xFFD97706),
             iconBgColor: const Color(0xFFFEF3C7),
             title: 'No Data Available',
-            description:
-                'There is no candidate or voting data available to export.',
+            description: isCuExport
+                ? 'There is no candidate or voting data available to export for ${cuLabel ?? 'this CU'}.'
+                : 'There is no candidate or voting data available to export.',
           );
         }
         return;
@@ -1159,6 +1265,15 @@ class _CountingScreenState extends State<CountingScreen> {
         (sum, r) => sum + r.validVotes,
       );
 
+      String? cuIdText;
+      if (isCuExport) {
+        final cuSerial = _cuSlnum[cuIndex];
+        final cuIdentifier = _getCuIdentifier(cuIndex);
+        cuIdText = (cuSerial != null && cuSerial.trim().isNotEmpty)
+            ? cuSerial.trim()
+            : (cuLabel != null && cuLabel.isNotEmpty ? cuLabel : cuIdentifier);
+      }
+
       final pdf = pw.Document();
 
       pdf.addPage(
@@ -1167,6 +1282,20 @@ class _CountingScreenState extends State<CountingScreen> {
           margin: const pw.EdgeInsets.symmetric(horizontal: 32, vertical: 36),
           build: (pw.Context context) {
             return [
+              if (cuIdText != null) ...[
+                pw.Align(
+                  alignment: pw.Alignment.topRight,
+                  child: pw.Text(
+                    'Control Unit: $cuIdText',
+                    style: pw.TextStyle(
+                      fontSize: 11,
+                      fontWeight: pw.FontWeight.bold,
+                      color: PdfColor.fromHex('#000000'),
+                    ),
+                  ),
+                ),
+                pw.SizedBox(height: 6),
+              ],
               pw.Center(
                 child: pw.Text(
                   'PART II: Result of Counting',
@@ -1277,10 +1406,14 @@ class _CountingScreenState extends State<CountingScreen> {
           await getDownloadsDirectory() ??
           await getApplicationDocumentsDirectory();
       final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-      final pdfFilePath = p.join(
-        directory.path,
-        'election_data_$timestamp.pdf',
-      );
+      final String fileName;
+      if (isCuExport && cuIdText != null) {
+        final safeId = cuIdText.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+        fileName = 'election_data_${safeId}_$timestamp.pdf';
+      } else {
+        fileName = 'election_data_$timestamp.pdf';
+      }
+      final pdfFilePath = p.join(directory.path, fileName);
 
       final pdfBytes = await pdf.save();
       await File(pdfFilePath).writeAsBytes(pdfBytes);
@@ -1289,7 +1422,9 @@ class _CountingScreenState extends State<CountingScreen> {
         _showExportSuccessDialog(
           pdfFilePath,
           exportRows.length,
-          formatName: 'PDF (.pdf)',
+          formatName: isCuExport
+              ? '${cuLabel ?? 'CU'} PDF (.pdf)'
+              : 'PDF (.pdf)',
         );
     } catch (e) {
       debugPrint('Export PDF error: $e');
@@ -2929,31 +3064,94 @@ class _CountingScreenState extends State<CountingScreen> {
           ),
           // Body
           Expanded(
-            child: Center(
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: (12 * scale).clamp(6.0, 24.0),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Center(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: (12 * scale).clamp(6.0, 24.0),
+                      ),
+                      child: candKey != null
+                          ? _buildCuPanelCandidateDisplay(
+                              candKey,
+                              votes,
+                              candFontSize,
+                              votesFontSize,
+                              scale,
+                            )
+                          : preLines.isNotEmpty
+                          ? _buildCuPanelPreDataDisplay(
+                              preLines,
+                              candFontSize,
+                              votesFontSize,
+                              scale,
+                            )
+                          : _buildCuPanelWaiting(connected, scale),
+                    ),
+                  ),
                 ),
-                child: candKey != null
-                    ? _buildCuPanelCandidateDisplay(
-                        candKey,
-                        votes,
-                        candFontSize,
-                        votesFontSize,
-                        scale,
-                      )
-                    : preLines.isNotEmpty
-                    ? _buildCuPanelPreDataDisplay(
-                        preLines,
-                        candFontSize,
-                        votesFontSize,
-                        scale,
-                      )
-                    : _buildCuPanelWaiting(connected, scale),
-              ),
+                Positioned(
+                  bottom: (8 * scale).clamp(5.0, 14.0),
+                  right: (8 * scale).clamp(5.0, 14.0),
+                  child: _buildCuDownloadButton(cuIndex, label, scale),
+                ),
+              ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildCuDownloadButton(int cuIndex, String label, double scale) {
+    return Material(
+      color: Colors.transparent,
+      child: Tooltip(
+        message: 'Export $label PDF',
+        child: InkWell(
+          onTap: () => _exportToPdf(cuIndex: cuIndex, cuLabel: label),
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: (10 * scale).clamp(6.0, 16.0),
+              vertical: (5 * scale).clamp(3.5, 9.0),
+            ),
+            decoration: BoxDecoration(
+              color: _primarySoft,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: _primary.withOpacity(0.35), width: 1.2),
+              boxShadow: [
+                BoxShadow(
+                  color: _primary.withOpacity(0.08),
+                  blurRadius: 4,
+                  offset: const Offset(0, 1.5),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.download_rounded,
+                  size: _fs(14, scale, min: 11.0, max: 22.0),
+                  color: _primary,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  '',
+                  style: TextStyle(
+                    fontSize: _fs(11.5, scale, min: 9.0, max: 18.0),
+                    fontWeight: FontWeight.w700,
+                    color: _primary,
+                    letterSpacing: 0.2,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
