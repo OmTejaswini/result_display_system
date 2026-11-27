@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
@@ -78,6 +79,215 @@ class _CountingScreenState extends State<CountingScreen> {
       target.jumpTo(offset);
     }
     _isSyncingScroll = false;
+  }
+
+  // ── Auto-Scroll for Left Half Tables (Continuous Slow Up & Down) ─────────
+  bool _isAutoScrollEnabled = false;
+  bool _autoScrollDirectionDown = true;
+  Timer? _autoScrollTimer;
+  DateTime? _pauseUntil;
+  bool _isUserInteractingWithScroll = false;
+  Timer? _userInteractionResumeTimer;
+
+  void _toggleAutoScroll() {
+    if (_isAutoScrollEnabled) {
+      _stopAutoScroll();
+    } else {
+      _startAutoScroll();
+    }
+  }
+
+  void _startAutoScroll() {
+    _autoScrollTimer?.cancel();
+    _isAutoScrollEnabled = true;
+    _isUserInteractingWithScroll = false;
+    _pauseUntil = null;
+
+    final controller = _cumScrollController.hasClients
+        ? _cumScrollController
+        : (_candScrollController.hasClients ? _candScrollController : null);
+
+    if (controller != null && controller.hasClients) {
+      final maxExtent = controller.position.maxScrollExtent;
+      final current = controller.offset;
+      if (maxExtent > 0 && current >= maxExtent - 5) {
+        _autoScrollDirectionDown = false;
+      } else {
+        _autoScrollDirectionDown = true;
+      }
+    } else {
+      _autoScrollDirectionDown = true;
+    }
+
+    _autoScrollTimer = Timer.periodic(const Duration(milliseconds: 20), (_) {
+      _onAutoScrollTick();
+    });
+    setState(() {});
+  }
+
+  void _stopAutoScroll() {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+    _userInteractionResumeTimer?.cancel();
+    _userInteractionResumeTimer = null;
+    _isAutoScrollEnabled = false;
+    _isUserInteractingWithScroll = false;
+    _pauseUntil = null;
+    setState(() {});
+  }
+
+  void _onAutoScrollTick() {
+    if (!_isAutoScrollEnabled) return;
+    if (_isUserInteractingWithScroll) return;
+
+    if (_pauseUntil != null) {
+      if (DateTime.now().isBefore(_pauseUntil!)) {
+        return;
+      }
+      _pauseUntil = null;
+    }
+
+    final controller = _cumScrollController.hasClients
+        ? _cumScrollController
+        : (_candScrollController.hasClients ? _candScrollController : null);
+
+    if (controller == null || !controller.hasClients) return;
+
+    final maxScroll = controller.position.maxScrollExtent;
+    if (maxScroll <= 0) return;
+
+    // Steady, comfortable reading pace (~28 pixels/second)
+    const double speedPixelsPerSecond = 28.0;
+    const double tickSeconds = 0.020;
+    const double delta = speedPixelsPerSecond * tickSeconds;
+
+    final currentOffset = controller.offset;
+
+    if (_autoScrollDirectionDown) {
+      final nextOffset = currentOffset + delta;
+      if (nextOffset >= maxScroll) {
+        _applyScrollOffset(maxScroll);
+        _autoScrollDirectionDown = false;
+        // Pause at the bottom for 2.5 seconds so user can comfortably read the last entries
+        _pauseUntil = DateTime.now().add(const Duration(milliseconds: 2500));
+      } else {
+        _applyScrollOffset(nextOffset);
+      }
+    } else {
+      final nextOffset = currentOffset - delta;
+      if (nextOffset <= 0.0) {
+        _applyScrollOffset(0.0);
+        _autoScrollDirectionDown = true;
+        // Pause at the top for 2.5 seconds so user can comfortably read the top entries
+        _pauseUntil = DateTime.now().add(const Duration(milliseconds: 2500));
+      } else {
+        _applyScrollOffset(nextOffset);
+      }
+    }
+  }
+
+  void _applyScrollOffset(double offset) {
+    _isSyncingScroll = true;
+    if (_cumScrollController.hasClients) {
+      final maxC = _cumScrollController.position.maxScrollExtent;
+      _cumScrollController.jumpTo(offset.clamp(0.0, maxC));
+    }
+    if (_candScrollController.hasClients) {
+      final maxK = _candScrollController.position.maxScrollExtent;
+      _candScrollController.jumpTo(offset.clamp(0.0, maxK));
+    }
+    _isSyncingScroll = false;
+  }
+
+  bool _handleScrollNotification(ScrollNotification notification) {
+    if (!_isAutoScrollEnabled) return false;
+
+    if (notification is UserScrollNotification) {
+      if (notification.direction != ScrollDirection.idle) {
+        _isUserInteractingWithScroll = true;
+        _userInteractionResumeTimer?.cancel();
+        _userInteractionResumeTimer = Timer(
+          const Duration(milliseconds: 2000),
+          () {
+            if (mounted) {
+              _isUserInteractingWithScroll = false;
+            }
+          },
+        );
+      }
+    } else if (notification is ScrollStartNotification) {
+      if (notification.dragDetails != null) {
+        _isUserInteractingWithScroll = true;
+        _userInteractionResumeTimer?.cancel();
+      }
+    } else if (notification is ScrollUpdateNotification) {
+      if (notification.dragDetails != null) {
+        _isUserInteractingWithScroll = true;
+        _userInteractionResumeTimer?.cancel();
+      }
+    } else if (notification is ScrollEndNotification) {
+      if (_isUserInteractingWithScroll) {
+        _userInteractionResumeTimer?.cancel();
+        _userInteractionResumeTimer = Timer(
+          const Duration(milliseconds: 2000),
+          () {
+            if (mounted) {
+              _isUserInteractingWithScroll = false;
+            }
+          },
+        );
+      }
+    }
+    return false;
+  }
+
+  Widget _buildAutoScrollButton(double scale) {
+    final btnSize = (30 * scale).clamp(24.0, 42.0);
+    final iconSize = (17 * scale).clamp(13.0, 24.0);
+    final isRunning = _isAutoScrollEnabled;
+
+    return Tooltip(
+      message: isRunning
+          ? 'Auto-Scroll: ACTIVE (Click to Pause / Switch to Manual)'
+          : 'Auto-Scroll: OFF (Click to start continuous slow scroll)',
+      preferBelow: false,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: _toggleAutoScroll,
+          borderRadius: BorderRadius.circular(btnSize / 2),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 250),
+            width: btnSize,
+            height: btnSize,
+            decoration: BoxDecoration(
+              color: isRunning ? _success : _white,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: isRunning ? _success : _primaryLight.withOpacity(0.4),
+                width: 1.5,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: isRunning
+                      ? _success.withOpacity(0.4)
+                      : Colors.black.withOpacity(0.12),
+                  blurRadius: isRunning ? 8 : 4,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Center(
+              child: Icon(
+                isRunning ? Icons.pause_rounded : Icons.swap_vert_rounded,
+                size: iconSize,
+                color: isRunning ? _white : _primary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   // ── Theme ─────────────────────────────────────────────────────────────────
@@ -1442,6 +1652,8 @@ class _CountingScreenState extends State<CountingScreen> {
 
   @override
   void dispose() {
+    _autoScrollTimer?.cancel();
+    _userInteractionResumeTimer?.cancel();
     _candScrollController.dispose();
     _cumScrollController.dispose();
     for (final sub in _cuSubs) {
@@ -1910,8 +2122,14 @@ class _CountingScreenState extends State<CountingScreen> {
     final nameFontSize = _fs(21.0, scale, min: 16.0, max: 40);
     final candNumFontSize = _fs(18.5, scale, min: 14.0, max: 36);
     final candColWidth = (48 * scale).clamp(36.0, 76.0);
-    final symbolSize = (rowHeight - (4 * scale).clamp(2.0, 8.0)).clamp(48.0, 104.0);
-    final symbolColWidth = (symbolSize + (8 * scale).clamp(4.0, 14.0)).clamp(56.0, 118.0);
+    final symbolSize = (rowHeight - (4 * scale).clamp(2.0, 8.0)).clamp(
+      48.0,
+      104.0,
+    );
+    final symbolColWidth = (symbolSize + (8 * scale).clamp(4.0, 14.0)).clamp(
+      56.0,
+      118.0,
+    );
 
     return Container(
       decoration: BoxDecoration(
@@ -2061,26 +2279,50 @@ class _CountingScreenState extends State<CountingScreen> {
                     Icons.hourglass_empty_rounded,
                     scale,
                   )
-                : ListView.builder(
-                    controller: _candScrollController,
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 4,
-                      horizontal: 4,
-                    ),
-                    itemCount: _constituencyCandidates.length,
-                    itemBuilder: (context, index) {
-                      final c = _constituencyCandidates[index];
-                      return _buildCandidateInfoRow(
-                        c,
-                        index,
-                        rowHeight,
-                        candNumFontSize,
-                        nameFontSize,
-                        candColWidth,
-                        symbolColWidth,
-                        scale,
-                      );
-                    },
+                : Stack(
+                    children: [
+                      Positioned.fill(
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: _handleScrollNotification,
+                          child: Scrollbar(
+                            controller: _candScrollController,
+                            thumbVisibility: true,
+                            trackVisibility: true,
+                            interactive: true,
+                            thickness: (8 * scale).clamp(6.0, 12.0),
+                            radius: const Radius.circular(4),
+                            child: ListView.builder(
+                              controller: _candScrollController,
+                              padding: EdgeInsets.only(
+                                top: 4,
+                                left: 4,
+                                right: (14 * scale).clamp(10.0, 20.0),
+                                bottom: (44 * scale).clamp(36.0, 56.0),
+                              ),
+                              itemCount: _constituencyCandidates.length,
+                              itemBuilder: (context, index) {
+                                final c = _constituencyCandidates[index];
+                                return _buildCandidateInfoRow(
+                                  c,
+                                  index,
+                                  rowHeight,
+                                  candNumFontSize,
+                                  nameFontSize,
+                                  candColWidth,
+                                  symbolColWidth,
+                                  scale,
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: (4 * scale).clamp(3.0, 8.0),
+                        right: (3 * scale).clamp(2.0, 6.0),
+                        child: _buildAutoScrollButton(scale),
+                      ),
+                    ],
                   ),
           ),
         ],
@@ -2346,32 +2588,58 @@ class _CountingScreenState extends State<CountingScreen> {
                     Icons.hourglass_empty_rounded,
                     scale,
                   )
-                : ListView.builder(
-                    controller: _cumScrollController,
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 4,
-                      horizontal: 4,
-                    ),
-                    itemCount: orderedKeys.length,
-                    itemBuilder: (context, index) {
-                      final key = orderedKeys[index];
-                      // Extract number from CAND-X
-                      final numStr = key.startsWith('CAND-')
-                          ? key.substring(5)
-                          : key;
-                      final currentRoundVotes = _getCurrentRoundVotes(key);
-                      final totalVotes = _cumulativeData[key] ?? 0;
-                      return _buildCumulativeRow(
-                        numStr,
-                        currentRoundVotes,
-                        totalVotes,
-                        index,
-                        rowHeight,
-                        candFontSize,
-                        votesFontSize,
-                        scale,
-                      );
-                    },
+                : Stack(
+                    children: [
+                      Positioned.fill(
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: _handleScrollNotification,
+                          child: Scrollbar(
+                            controller: _cumScrollController,
+                            thumbVisibility: true,
+                            trackVisibility: true,
+                            interactive: true,
+                            thickness: (8 * scale).clamp(6.0, 12.0),
+                            radius: const Radius.circular(4),
+                            child: ListView.builder(
+                              controller: _cumScrollController,
+                              padding: EdgeInsets.only(
+                                top: 4,
+                                left: 4,
+                                right: (14 * scale).clamp(10.0, 20.0),
+                                bottom: (44 * scale).clamp(36.0, 56.0),
+                              ),
+                              itemCount: orderedKeys.length,
+                              itemBuilder: (context, index) {
+                                final key = orderedKeys[index];
+                                // Extract number from CAND-X
+                                final numStr = key.startsWith('CAND-')
+                                    ? key.substring(5)
+                                    : key;
+                                final currentRoundVotes = _getCurrentRoundVotes(
+                                  key,
+                                );
+                                final totalVotes = _cumulativeData[key] ?? 0;
+                                return _buildCumulativeRow(
+                                  numStr,
+                                  currentRoundVotes,
+                                  totalVotes,
+                                  index,
+                                  rowHeight,
+                                  candFontSize,
+                                  votesFontSize,
+                                  scale,
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: (4 * scale).clamp(3.0, 8.0),
+                        right: (3 * scale).clamp(2.0, 6.0),
+                        child: _buildAutoScrollButton(scale),
+                      ),
+                    ],
                   ),
           ),
         ],
