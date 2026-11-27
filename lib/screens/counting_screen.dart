@@ -261,14 +261,10 @@ class _CountingScreenState extends State<CountingScreen> {
             width: btnSize,
             height: btnSize,
             decoration: BoxDecoration(
-              color: isRunning
-                  ? _primaryLight
-                  : _primarySofter,
+              color: isRunning ? _primaryLight : _primarySofter,
               shape: BoxShape.circle,
               border: Border.all(
-                color: isRunning
-                    ? _primary
-                    : _border.withOpacity(0.8),
+                color: isRunning ? _primary : _border.withOpacity(0.8),
                 width: 1.2,
               ),
               boxShadow: [
@@ -2120,8 +2116,10 @@ class _CountingScreenState extends State<CountingScreen> {
     double headerBarHeight,
     double colHeaderHeight,
   ) {
-    // Unified larger font size for all headers and headings
+    // Unified larger font size for header title bar
     final headerFontSize = _fs(15.5, scale, min: 13.0, max: 30);
+    // Well-calibrated font size for table column headers to prevent text collisions
+    final tableHeaderFontSize = _fs(12.5, scale, min: 10.5, max: 20);
     // Larger responsive fonts inside the table
     final nameFontSize = _fs(21.0, scale, min: 16.0, max: 40);
     final candNumFontSize = _fs(18.5, scale, min: 14.0, max: 36);
@@ -2223,13 +2221,12 @@ class _CountingScreenState extends State<CountingScreen> {
               children: [
                 SizedBox(
                   width: candColWidth,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
+                  child: Center(
                     child: Text(
                       'CAND',
+                      textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: headerFontSize,
+                        fontSize: tableHeaderFontSize,
                         fontWeight: FontWeight.w700,
                         color: _primary,
                       ),
@@ -2238,17 +2235,15 @@ class _CountingScreenState extends State<CountingScreen> {
                 ),
                 Expanded(
                   child: Padding(
-                    padding: EdgeInsets.only(
-                      left: (6 * scale).clamp(3.0, 10.0),
-                      right: (4 * scale).clamp(2.0, 6.0),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: (6 * scale).clamp(3.0, 10.0),
                     ),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
+                    child: Center(
                       child: Text(
                         'NAME',
+                        textAlign: TextAlign.center,
                         style: TextStyle(
-                          fontSize: headerFontSize,
+                          fontSize: tableHeaderFontSize,
                           fontWeight: FontWeight.w700,
                           color: _primary,
                         ),
@@ -2258,14 +2253,12 @@ class _CountingScreenState extends State<CountingScreen> {
                 ),
                 SizedBox(
                   width: symbolColWidth,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.center,
+                  child: Center(
                     child: Text(
                       'SYMBOL',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: headerFontSize,
+                        fontSize: tableHeaderFontSize,
                         fontWeight: FontWeight.w700,
                         color: _primary,
                       ),
@@ -2395,12 +2388,15 @@ class _CountingScreenState extends State<CountingScreen> {
           // 1. Candidate Number
           SizedBox(
             width: candColWidth,
-            child: Text(
-              '${candidate.number}',
-              style: TextStyle(
-                fontSize: candNumFontSize,
-                fontWeight: FontWeight.w800,
-                color: _primary,
+            child: Center(
+              child: Text(
+                '${candidate.number}',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: candNumFontSize,
+                  fontWeight: FontWeight.w800,
+                  color: _primary,
+                ),
               ),
             ),
           ),
@@ -2451,8 +2447,10 @@ class _CountingScreenState extends State<CountingScreen> {
     double headerBarHeight,
     double colHeaderHeight,
   ) {
-    // Unified larger font size for all headers and headings!
+    // Unified larger font size for header title bar
     final headerFontSize = _fs(15.5, scale, min: 13.0, max: 30);
+    // Well-calibrated font size for table column headers to prevent text collisions
+    final tableHeaderFontSize = _fs(12.5, scale, min: 10.5, max: 20);
     // Larger responsive fonts inside the table
     final candFontSize = _fs(18.5, scale, min: 14.0, max: 36);
     final votesFontSize = _fs(19.0, scale, min: 14.5, max: 38);
@@ -2535,54 +2533,64 @@ class _CountingScreenState extends State<CountingScreen> {
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
-                  flex: 2,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'CANDIDATE',
-                      style: TextStyle(
-                        fontSize: headerFontSize,
-                        fontWeight: FontWeight.w700,
-                        color: _primary,
+                  flex: 3,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.center,
+                      child: Text(
+                        'CANDIDATE',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: tableHeaderFontSize,
+                          fontWeight: FontWeight.w700,
+                          color: _primary,
+                        ),
                       ),
                     ),
                   ),
                 ),
                 Expanded(
-                  flex: 3,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.center,
-                    child: Text(
-                      'CURRENT ROUND\nVOTES',
-                      textAlign: TextAlign.center,
-                      softWrap: true,
-                      maxLines: 2,
-                      style: TextStyle(
-                        fontSize: headerFontSize,
-                        fontWeight: FontWeight.w700,
-                        color: _primary,
-                        height: 1.15,
+                  flex: 5,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.center,
+                      child: Text(
+                        'CURRENT ROUND\nVOTES',
+                        textAlign: TextAlign.center,
+                        softWrap: true,
+                        maxLines: 2,
+                        style: TextStyle(
+                          fontSize: tableHeaderFontSize,
+                          fontWeight: FontWeight.w700,
+                          color: _primary,
+                          height: 1.15,
+                        ),
                       ),
                     ),
                   ),
                 ),
                 Expanded(
-                  flex: 3,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.center,
-                    child: Text(
-                      'TOTAL\nVOTES',
-                      textAlign: TextAlign.center,
-                      softWrap: true,
-                      maxLines: 2,
-                      style: TextStyle(
-                        fontSize: headerFontSize,
-                        fontWeight: FontWeight.w700,
-                        color: _primary,
-                        height: 1.15,
+                  flex: 4,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.center,
+                      child: Text(
+                        'TOTAL\nVOTES',
+                        textAlign: TextAlign.center,
+                        softWrap: true,
+                        maxLines: 2,
+                        style: TextStyle(
+                          fontSize: tableHeaderFontSize,
+                          fontWeight: FontWeight.w700,
+                          color: _primary,
+                          height: 1.15,
+                        ),
                       ),
                     ),
                   ),
@@ -2679,20 +2687,23 @@ class _CountingScreenState extends State<CountingScreen> {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(
-            flex: 2,
-            child: Text(
-              candNum,
-              overflow: TextOverflow.ellipsis,
-              maxLines: 1,
-              style: TextStyle(
-                fontSize: candFontSize,
-                fontWeight: FontWeight.w700,
-                color: _textPrimary,
+            flex: 3,
+            child: Center(
+              child: Text(
+                candNum,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: candFontSize,
+                  fontWeight: FontWeight.w700,
+                  color: _textPrimary,
+                ),
               ),
             ),
           ),
           Expanded(
-            flex: 3,
+            flex: 5,
             child: Center(
               child: Container(
                 padding: EdgeInsets.symmetric(
@@ -2719,7 +2730,7 @@ class _CountingScreenState extends State<CountingScreen> {
             ),
           ),
           Expanded(
-            flex: 3,
+            flex: 4,
             child: Center(
               child: Container(
                 padding: EdgeInsets.symmetric(
