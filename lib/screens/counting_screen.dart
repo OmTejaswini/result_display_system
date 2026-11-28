@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'dart:async';
 import 'dart:io';
@@ -1109,9 +1109,12 @@ class _CountingScreenState extends State<CountingScreen> {
     return exportRows;
   }
 
-  Future<void> _exportToExcel() async {
+  Future<void> _exportToExcel({int? cuIndex, String? cuLabel}) async {
     try {
-      final exportRows = await _getExportCandidateRows();
+      final isCuExport = cuIndex != null;
+      final exportRows = isCuExport
+          ? await _getCuExportCandidateRows(cuIndex)
+          : await _getExportCandidateRows();
       if (exportRows.isEmpty) {
         if (mounted) {
           _showExportDialog(
@@ -1119,11 +1122,21 @@ class _CountingScreenState extends State<CountingScreen> {
             iconColor: const Color(0xFFD97706),
             iconBgColor: const Color(0xFFFEF3C7),
             title: 'No Data Available',
-            description:
-                'There is no candidate or voting data available to export.',
+            description: isCuExport
+                ? 'There is no candidate or voting data available to export for ${cuLabel ?? 'this CU'}.'
+                : 'There is no candidate or voting data available to export.',
           );
         }
         return;
+      }
+
+      String? cuIdText;
+      if (isCuExport) {
+        final cuSerial = _cuSlnum[cuIndex];
+        final cuIdentifier = _getCuIdentifier(cuIndex);
+        cuIdText = (cuSerial != null && cuSerial.trim().isNotEmpty)
+            ? cuSerial.trim()
+            : (cuLabel != null && cuLabel.isNotEmpty ? cuLabel : cuIdentifier);
       }
 
       // Generate Excel Workbook (.xlsx)
@@ -1178,14 +1191,15 @@ class _CountingScreenState extends State<CountingScreen> {
           await getDownloadsDirectory() ??
           await getApplicationDocumentsDirectory();
       final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-      final xlsxFilePath = p.join(
-        directory.path,
-        'election_data_$timestamp.xlsx',
-      );
-      final csvFilePath = p.join(
-        directory.path,
-        'election_data_$timestamp.csv',
-      );
+      final String baseName;
+      if (isCuExport && cuIdText != null) {
+        final safeId = cuIdText.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+        baseName = 'election_data_${safeId}_$timestamp';
+      } else {
+        baseName = 'election_data_$timestamp';
+      }
+      final xlsxFilePath = p.join(directory.path, '$baseName.xlsx');
+      final csvFilePath = p.join(directory.path, '$baseName.csv');
 
       final fileBytes = excel.save();
       if (fileBytes != null) {
@@ -1216,12 +1230,15 @@ class _CountingScreenState extends State<CountingScreen> {
       final csv = const ListToCsvConverter().convert(csvData);
       await File(csvFilePath).writeAsString(csv);
 
-      if (mounted)
+      if (mounted) {
         _showExportSuccessDialog(
           xlsxFilePath,
           exportRows.length,
-          formatName: 'Excel (.xlsx)',
+          formatName: isCuExport
+              ? '${cuLabel ?? 'CU'} Excel (.xlsx)'
+              : 'Excel (.xlsx)',
         );
+      }
     } catch (e) {
       debugPrint('Export Excel error: $e');
       if (mounted) {
@@ -2257,7 +2274,7 @@ class _CountingScreenState extends State<CountingScreen> {
     final tableHeaderFontSize = _fs(12.5, scale, min: 10.5, max: 20);
     // Larger responsive fonts inside the table
     final nameFontSize = _fs(21.0, scale, min: 16.0, max: 40);
-    final candNumFontSize = _fs(18.5, scale, min: 14.0, max: 36);
+    final candNumFontSize = _fs(22.0, scale, min: 16.5, max: 42);
     final candColWidth = (48 * scale).clamp(36.0, 76.0);
     final symbolSize = (rowHeight - (4 * scale).clamp(2.0, 8.0)).clamp(
       48.0,
@@ -2587,8 +2604,8 @@ class _CountingScreenState extends State<CountingScreen> {
     // Well-calibrated font size for table column headers to prevent text collisions
     final tableHeaderFontSize = _fs(12.5, scale, min: 10.5, max: 20);
     // Larger responsive fonts inside the table
-    final candFontSize = _fs(18.5, scale, min: 14.0, max: 36);
-    final votesFontSize = _fs(19.0, scale, min: 14.5, max: 38);
+    final candFontSize = _fs(22.0, scale, min: 16.5, max: 42);
+    final votesFontSize = _fs(22.5, scale, min: 17.0, max: 44);
 
     // Build ordered candidate list
     final List<String> orderedKeys = [];
@@ -3105,55 +3122,163 @@ class _CountingScreenState extends State<CountingScreen> {
   }
 
   Widget _buildCuDownloadButton(int cuIndex, String label, double scale) {
-    return Material(
-      color: Colors.transparent,
-      child: Tooltip(
-        message: 'Export $label PDF',
-        child: InkWell(
-          onTap: () => _exportToPdf(cuIndex: cuIndex, cuLabel: label),
-          borderRadius: BorderRadius.circular(8),
-          child: Container(
-            padding: EdgeInsets.symmetric(
-              horizontal: (10 * scale).clamp(6.0, 16.0),
-              vertical: (5 * scale).clamp(3.5, 9.0),
-            ),
-            decoration: BoxDecoration(
-              color: _primarySoft,
+    return Builder(
+      builder: (buttonContext) {
+        return Material(
+          color: Colors.transparent,
+          child: Tooltip(
+            message: 'Export $label',
+            child: InkWell(
+              onTap: () =>
+                  _showCuExportPopup(buttonContext, cuIndex, label, scale),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: _primary.withOpacity(0.35), width: 1.2),
-              boxShadow: [
-                BoxShadow(
-                  color: _primary.withOpacity(0.08),
-                  blurRadius: 4,
-                  offset: const Offset(0, 1.5),
+              child: Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: (9 * scale).clamp(6.0, 14.0),
+                  vertical: (6 * scale).clamp(4.0, 10.0),
                 ),
-              ],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Icon(
+                decoration: BoxDecoration(
+                  color: _primarySoft,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: _primary.withOpacity(0.35),
+                    width: 1.2,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: _primary.withOpacity(0.08),
+                      blurRadius: 4,
+                      offset: const Offset(0, 1.5),
+                    ),
+                  ],
+                ),
+                child: Icon(
                   Icons.download_rounded,
-                  size: _fs(14, scale, min: 11.0, max: 22.0),
+                  size: _fs(15, scale, min: 12.0, max: 24.0),
                   color: _primary,
                 ),
-                const SizedBox(width: 4),
-                Text(
-                  '',
-                  style: TextStyle(
-                    fontSize: _fs(11.5, scale, min: 9.0, max: 18.0),
-                    fontWeight: FontWeight.w700,
-                    color: _primary,
-                    letterSpacing: 0.2,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
+  }
+
+  Future<void> _showCuExportPopup(
+    BuildContext buttonContext,
+    int cuIndex,
+    String label,
+    double scale,
+  ) async {
+    final RenderBox? button = buttonContext.findRenderObject() as RenderBox?;
+    final RenderBox? overlay =
+        Navigator.of(buttonContext).overlay?.context.findRenderObject()
+            as RenderBox?;
+    if (button == null || overlay == null) return;
+
+    final Offset buttonTopLeft = button.localToGlobal(
+      Offset.zero,
+      ancestor: overlay,
+    );
+    final Size buttonSize = button.size;
+    final RelativeRect position = RelativeRect.fromRect(
+      Rect.fromLTWH(
+        buttonTopLeft.dx + buttonSize.width + 6,
+        buttonTopLeft.dy,
+        0,
+        buttonSize.height,
+      ),
+      Offset.zero & overlay.size,
+    );
+
+    final selected = await showMenu<String>(
+      context: buttonContext,
+      position: position,
+      color: _white,
+      elevation: 8,
+      shadowColor: _primary.withOpacity(0.18),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: const BorderSide(color: _border, width: 1.2),
+      ),
+      items: [
+        PopupMenuItem<String>(
+          value: 'excel',
+          height: (38 * scale).clamp(34.0, 48.0),
+          padding: EdgeInsets.symmetric(
+            horizontal: (12 * scale).clamp(10.0, 16.0),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5E9),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Icon(
+                  Icons.table_chart_rounded,
+                  size: 16,
+                  color: Color(0xFF107C41),
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Text(
+                'Excel (.xlsx)',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: _textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(height: 1),
+        PopupMenuItem<String>(
+          value: 'pdf',
+          height: (38 * scale).clamp(34.0, 48.0),
+          padding: EdgeInsets.symmetric(
+            horizontal: (12 * scale).clamp(10.0, 16.0),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFEBEE),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Icon(
+                  Icons.picture_as_pdf_rounded,
+                  size: 16,
+                  color: Color(0xFFD32F2F),
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Text(
+                'PDF (.pdf)',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: _textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    if (!mounted || selected == null) return;
+    if (selected == 'excel') {
+      await _exportToExcel(cuIndex: cuIndex, cuLabel: label);
+    } else if (selected == 'pdf') {
+      await _exportToPdf(cuIndex: cuIndex, cuLabel: label);
+    }
   }
 
   Widget _buildCuPanelKeyValueDisplay(
