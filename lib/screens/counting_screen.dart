@@ -1899,15 +1899,39 @@ class _CountingScreenState extends State<CountingScreen> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Text(
-                        'Result Display System',
-                        style: TextStyle(
-                          fontSize: _fs(24, scale, min: 15, max: 46),
-                          fontWeight: FontWeight.w800,
-                          color: _white,
-                          letterSpacing: -0.5,
-                        ),
+                      Image.asset(
+                        'assets/images/eci_logo.png',
+                        height: (46 * scale).clamp(28.0, 84.0),
+                        fit: BoxFit.contain,
                       ),
+                      SizedBox(width: (10 * scale).clamp(6.0, 18.0)),
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Election Commission of India',
+                            style: TextStyle(
+                              fontSize: _fs(20, scale, min: 13, max: 38),
+                              fontWeight: FontWeight.w800,
+                              color: _white,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Result Display System',
+                            style: TextStyle(
+                              fontSize: _fs(13, scale, min: 9.5, max: 24),
+                              fontWeight: FontWeight.w500,
+                              color: _white.withOpacity(0.8),
+                              letterSpacing: 0.2,
+                            ),
+                          ),
+                        ],
+                      ),
+                      SizedBox(width: gap),
+                      verticalDivider(),
                       SizedBox(width: gap),
                       // Overall LIVE/OFFLINE indicator
                       Container(
@@ -1988,7 +2012,7 @@ class _CountingScreenState extends State<CountingScreen> {
                       SizedBox(width: gap),
                       _buildActionButton(
                         'Hard Reset',
-                        Icons.restart_alt_rounded,
+                        Icons.power_settings_new_rounded,
                         _handleHardReset,
                         scale,
                         color: _error.withOpacity(0.7),
@@ -1998,6 +2022,23 @@ class _CountingScreenState extends State<CountingScreen> {
                         Icons.download_rounded,
                         _handleExportData,
                         scale,
+                      ),
+                      SizedBox(width: gap),
+                      verticalDivider(),
+                      SizedBox(width: gap),
+                      SizedBox(
+                        width: (58 * scale).clamp(36.0, 104.0),
+                        height: (36 * scale).clamp(24.0, 64.0),
+                        child: OverflowBox(
+                          maxWidth: (72 * scale).clamp(45.0, 128.0),
+                          maxHeight: (72 * scale).clamp(45.0, 128.0),
+                          child: Image.asset(
+                            'assets/images/bel_logo.png',
+                            width: (72 * scale).clamp(45.0, 128.0),
+                            height: (72 * scale).clamp(45.0, 128.0),
+                            fit: BoxFit.contain,
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -2021,7 +2062,7 @@ class _CountingScreenState extends State<CountingScreen> {
         color: connected
             ? _success.withOpacity(0.18)
             : _white.withOpacity(0.08),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: connected
               ? _success.withOpacity(0.5)
