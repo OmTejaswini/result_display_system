@@ -26,6 +26,12 @@ class CountDataEvent {
 }
 
 class CountingService {
+  CountingService._internal();
+
+  static final CountingService instance = CountingService._internal();
+
+  factory CountingService() => instance;
+
   static const String _controlUnitIp = '127.0.0.1';
   static const int _controlUnitPort = 65432;
 

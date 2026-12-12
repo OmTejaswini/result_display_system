@@ -1,28 +1,53 @@
-﻿import 'package:flutter/material.dart';
-import 'counting_screen.dart';
+import 'package:flutter/material.dart';
+import '../services/window_manager_service.dart';
+import '../windows/counting_window.dart';
 
-class ModeSelectionScreen extends StatelessWidget {
-  const ModeSelectionScreen({Key? key}) : super(key: key);
+class ModeSelectionScreen extends StatefulWidget {
+  const ModeSelectionScreen({super.key});
 
+  @override
+  State<ModeSelectionScreen> createState() => _ModeSelectionScreenState();
+}
+
+class _ModeSelectionScreenState extends State<ModeSelectionScreen> {
   // ============== MATCHING THEME FROM COUNTING SCREEN ==============
   static const Color _primary = Color(0xFF1A1A42);
-  static const Color _primaryLight = Color(0xFF3D3D7A);
   static const Color _primaryDark = Color(0xFF12122E);
-  static const Color _primarySoft = Color(0xFFE8E8F0);
-  static const Color _primarySofter = Color(0xFFF5F5F9);
 
   static const Color _white = Color(0xFFFFFFFF);
-  static const Color _bgPrimary = Color(0xFFF8F9FC);
-
   static const Color _textPrimary = Color(0xFF0F0F24);
   static const Color _textSecondary = Color(0xFF3A3A5C);
-  static const Color _textMuted = Color(0xFF6E6E8A);
-
   static const Color _border = Color(0xFFDCDCE8);
-
-  static const Color _success = Color(0xFF10B981);
   static const Color _accent = Color(0xFF6366F1);
   // ==================================================================
+
+  bool _isStarting = false;
+
+  Future<void> _handleStart() async {
+    if (_isStarting) return;
+    setState(() => _isStarting = true);
+
+    try {
+      await WindowManagerService.instance.openCameraWindow(
+        parentContext: context,
+      );
+      if (!mounted) return;
+
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => const CountingWindow(),
+        ),
+      );
+
+      // If CountingWindow popped (e.g. after Hard Reset), close the camera window too.
+      await WindowManagerService.instance.closeCameraWindow();
+    } finally {
+      if (mounted) {
+        setState(() => _isStarting = false);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -74,7 +99,7 @@ class ModeSelectionScreen extends StatelessWidget {
 
                 // Subtitle
                 Text(
-                  'Election Counting Display',
+                  'Election Counting & Live Camera Display',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w500,
@@ -83,29 +108,22 @@ class ModeSelectionScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 60),
 
-                // Single mode card
+                // Start card launching both Camera Window and Counting Window
                 _buildModeCard(
                   context,
-                  title: 'Counting Screen',
+                  title: 'Result Display & Camera',
                   description:
-                      'View real-time counting results, candidate-wise cumulative data, and CU round data with one-round delay display',
+                      'Opens two windows: Live Camera Feed (4 CUs) and the Counting Screen with real-time candidate and CU data',
                   icon: Icons.poll_rounded,
                   accentColor: _accent,
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const CountingScreen(),
-                      ),
-                    );
-                  },
+                  onTap: _handleStart,
                 ),
 
                 const SizedBox(height: 60),
 
                 // Footer
                 Text(
-                  'Â© 2026 Bharat Electronics Limited',
+                  '© 2026 Bharat Electronics Limited',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
@@ -133,7 +151,7 @@ class ModeSelectionScreen extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          width: 400,
+          width: 420,
           padding: const EdgeInsets.all(32),
           decoration: BoxDecoration(
             color: _white,
@@ -196,7 +214,7 @@ class ModeSelectionScreen extends StatelessWidget {
               ),
               const SizedBox(height: 28),
 
-              // Button
+              // Start Button
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(vertical: 14),
@@ -214,20 +232,33 @@ class ModeSelectionScreen extends StatelessWidget {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    const Text(
-                      'Open',
-                      style: TextStyle(
+                    if (_isStarting) ...[
+                      const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: _white,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    Text(
+                      _isStarting ? 'Starting...' : 'Start',
+                      style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
                         color: _white,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Icon(
-                      Icons.arrow_forward_rounded,
-                      size: 18,
-                      color: _white.withOpacity(0.9),
-                    ),
+                    if (!_isStarting) ...[
+                      const SizedBox(width: 8),
+                      Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 18,
+                        color: _white.withOpacity(0.9),
+                      ),
+                    ],
                   ],
                 ),
               ),

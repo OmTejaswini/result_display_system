@@ -31,6 +31,19 @@ class AppConfig {
 
   static const int defaultConnectTimeoutSeconds = 5;
   static const int defaultReconnectIntervalSeconds = 30;
+  static const int defaultCameraPort = 8485;
+  static const List<String> defaultCameraIps = [
+    '127.0.0.1', // Cam-01
+    '127.0.0.2', // Cam-02
+    '127.0.0.3', // Cam-03
+    '127.0.0.4', // Cam-04
+  ];
+  static const List<int> defaultCameraPorts = [
+    8485, // Cam-01
+    8485, // Cam-02
+    8485, // Cam-03
+    8485, // Cam-04
+  ];
   static const String defaultConstituencyDatPath = 'Constituency.dat';
   static const String defaultSymbolImagesDir = 'VVPAT_Slips';
   static const String defaultDefaultAcNumber = '001';
@@ -41,6 +54,12 @@ class AppConfig {
   static List<int> cuPorts = List.from(defaultCuPorts);
 
   static int get cuPort => cuPorts.isNotEmpty ? cuPorts.first : 65432;
+
+  static List<String> cameraIps = List.from(defaultCameraIps);
+  static List<int> cameraPorts = List.from(defaultCameraPorts);
+
+  static int get cameraPort =>
+      cameraPorts.isNotEmpty ? cameraPorts.first : defaultCameraPort;
 
   static int cuConnectTimeoutSeconds = defaultConnectTimeoutSeconds;
   static int cuReconnectIntervalSeconds = defaultReconnectIntervalSeconds;
@@ -166,6 +185,41 @@ class AppConfig {
 
     final pcVal = json['default_pc_number'] ?? json['defaultPcNumber'];
     if (pcVal != null) defaultPcNumber = pcVal.toString().trim();
+
+    // Camera IPs (4 CUs max)
+    final camIpsVal =
+        json['camera_ips'] ?? json['cameraIps'] ?? json['camera_hosts'];
+    if (camIpsVal is List) {
+      final list = camIpsVal
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .take(4)
+          .toList();
+      if (list.isNotEmpty) {
+        cameraIps = list;
+      }
+    }
+
+    // Camera Ports
+    final camPortsVal = json['camera_ports'] ?? json['cameraPorts'];
+    if (camPortsVal is List) {
+      final list = <int>[];
+      for (final item in camPortsVal.take(4)) {
+        final port = int.tryParse(item.toString());
+        if (port != null && port > 0) list.add(port);
+      }
+      if (list.isNotEmpty) {
+        cameraPorts = list;
+      }
+    } else {
+      final camPortVal = json['camera_port'] ?? json['cameraPort'];
+      if (camPortVal != null) {
+        final port = int.tryParse(camPortVal.toString());
+        if (port != null && port > 0) {
+          cameraPorts = List.filled(cameraIps.length, port);
+        }
+      }
+    }
   }
 
   static void _resolveDefaultPaths(String baseDir) {
@@ -209,6 +263,18 @@ class AppConfig {
       ],
       'cu_connect_timeout_seconds': 5,
       'cu_reconnect_interval_seconds': 30,
+      'camera_ips': [
+        '127.0.0.1',
+        '127.0.0.2',
+        '127.0.0.3',
+        '127.0.0.4',
+      ],
+      'camera_ports': [
+        8485,
+        8485,
+        8485,
+        8485,
+      ],
       'constituency_dat_path': 'Constituency.dat',
       'symbol_images_dir': 'VVPAT_Slips',
       'default_ac_number': '001',

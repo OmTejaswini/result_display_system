@@ -1,5 +1,5 @@
 #include <flutter/dart_project.h>
-#include <flutter/flutter_view_controller.h>
+#include <multiwindow_view/multi_window_plugin.h>
 #include <windows.h>
 
 #include "flutter_window.h"
@@ -17,6 +17,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
+  MultiWindowInitializeShellIntegration();
+
+  // A jump list click while the app is running starts a second process; hand
+  // the activation to the running instance and exit.
+  if (MultiWindowTryForwardTaskbarMenuActivation()) {
+    ::CoUninitialize();
+    return EXIT_SUCCESS;
+  }
+
   flutter::DartProject project(L"data");
 
   std::vector<std::string> command_line_arguments =
@@ -30,7 +39,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!window.Create(L"result_display_system", origin, size)) {
     return EXIT_FAILURE;
   }
-  window.SetQuitOnClose(true);
+  // Shutdown is controlled by multiwindow_view's CloseMode.
+  window.SetQuitOnClose(false);
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {

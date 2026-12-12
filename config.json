@@ -13,6 +13,18 @@
   ],
   "cu_connect_timeout_seconds": 5,
   "cu_reconnect_interval_seconds": 30,
+  "camera_ips": [
+    "127.0.0.1",
+    "127.0.0.2",
+    "127.0.0.3",
+    "127.0.0.4"
+  ],
+  "camera_ports": [
+    8485,
+    8485,
+    8485,
+    8485
+  ],
   "constituency_dat_path": "Constituency.dat",
   "symbol_images_dir": "VVPAT_Slips",
   "default_ac_number": "001",
