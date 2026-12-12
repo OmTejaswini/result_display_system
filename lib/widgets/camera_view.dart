@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import '../services/camera_service.dart';
 
@@ -26,22 +27,17 @@ class _CameraViewState extends State<CameraView> {
   // ── Theme ──────────────────────────────────────────────────────────────────
   static const Color _primary = Color(0xFF1A1A4E);
   static const Color _primaryLight = Color(0xFF3D3D7A);
-  static const Color _primarySoft = Color(0xFFE8E8F0);
   static const Color _white = Color(0xFFFFFFFF);
   static const Color _bgPrimary = Color(0xFFF8F9FC);
   static const Color _bgCard = Color(0xFFFFFFFF);
   static const Color _textPrimary = Color(0xFF0F0F24);
   static const Color _textSecondary = Color(0xFF3A3A5C);
-  static const Color _textMuted = Color(0xFF6E6E8A);
   static const Color _border = Color(0xFFDCDCE8);
-  static const Color _error = Color(0xFFEF4444);
 
   // ── State ──────────────────────────────────────────────────────────────────
   late final List<CameraEndpoint> _endpoints;
   final Map<String, bool> _connectionStatus = {};
-  final Map<String, Uint8List?> _cameraImages = {};
-  final Map<String, bool> _isReloading = {};
-  final Map<String, StreamSubscription<Uint8List>> _frameSubscriptions = {};
+  final Map<String, int> _reloadVersions = {};
 
   StreamSubscription<List<String>>? _connectionSubscription;
   StreamSubscription<String>? _reloadSubscription;
@@ -60,13 +56,8 @@ class _CameraViewState extends State<CameraView> {
 
   void _initializeCameraSession() {
     for (final ep in _endpoints) {
-      final connected = widget.cameraService.isConnected(ep.key);
-      _connectionStatus[ep.key] = connected;
-      _cameraImages[ep.key] = widget.cameraService.getLatestFrame(ep.key);
-      _isReloading[ep.key] = false;
-      if (connected) {
-        _subscribeToFrameStream(ep.key);
-      }
+      _connectionStatus[ep.key] = widget.cameraService.isConnected(ep.key);
+      _reloadVersions[ep.key] = 0;
     }
 
     _connectionSubscription =
@@ -81,11 +72,7 @@ class _CameraViewState extends State<CameraView> {
     if (!mounted) return;
     setState(() {
       for (final ep in _endpoints) {
-        final nowConnected = connectedKeys.contains(ep.key);
-        _connectionStatus[ep.key] = nowConnected;
-        if (nowConnected && _frameSubscriptions[ep.key] == null) {
-          _subscribeToFrameStream(ep.key);
-        }
+        _connectionStatus[ep.key] = connectedKeys.contains(ep.key);
       }
     });
   }
@@ -93,23 +80,8 @@ class _CameraViewState extends State<CameraView> {
   void _onCameraReload(String key) {
     if (!mounted) return;
     setState(() {
-      _isReloading[key] = true;
+      _reloadVersions[key] = (_reloadVersions[key] ?? 0) + 1;
     });
-  }
-
-  void _subscribeToFrameStream(String key) {
-    _frameSubscriptions[key]?.cancel();
-    _frameSubscriptions[key] = widget.cameraService.getImageStream(key).listen(
-      (imageData) {
-        if (!mounted) return;
-        setState(() {
-          _cameraImages[key] = imageData;
-          _isReloading[key] = false;
-        });
-      },
-      onError: (error) =>
-          debugPrint('[CameraView] Frame stream error [$key]: $error'),
-    );
   }
 
   Future<void> _handleCameraReload(CameraEndpoint endpoint) async {
@@ -145,9 +117,6 @@ class _CameraViewState extends State<CameraView> {
     );
 
     if (confirmed != true) return;
-
-    _frameSubscriptions[endpoint.key]?.cancel();
-    _frameSubscriptions.remove(endpoint.key);
 
     try {
       await widget.cameraService.reloadCamera(endpoint.key);
@@ -190,14 +159,9 @@ class _CameraViewState extends State<CameraView> {
 
     if (confirmed != true) return;
 
-    for (final sub in _frameSubscriptions.values) {
-      sub.cancel();
-    }
-    _frameSubscriptions.clear();
-
     setState(() {
       for (final ep in _endpoints) {
-        _isReloading[ep.key] = true;
+        _reloadVersions[ep.key] = (_reloadVersions[ep.key] ?? 0) + 1;
         _connectionStatus[ep.key] = false;
       }
     });
@@ -213,10 +177,6 @@ class _CameraViewState extends State<CameraView> {
   void dispose() {
     _connectionSubscription?.cancel();
     _reloadSubscription?.cancel();
-    for (final sub in _frameSubscriptions.values) {
-      sub.cancel();
-    }
-    _frameSubscriptions.clear();
     widget.cameraService.stopConnections();
     super.dispose();
   }
@@ -244,13 +204,16 @@ class _CameraViewState extends State<CameraView> {
         children: [
           const Icon(Icons.videocam_rounded, color: _white, size: 18),
           const SizedBox(width: 8),
-          const Text(
-            'Live Camera Monitoring (4 CUs)',
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              color: _white,
-              letterSpacing: 0.3,
+          const Flexible(
+            child: Text(
+              'Live Camera Monitoring (4 CUs)',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: _white,
+                letterSpacing: 0.3,
+              ),
+              overflow: TextOverflow.ellipsis,
             ),
           ),
           const SizedBox(width: 12),
@@ -352,9 +315,219 @@ class _CameraViewState extends State<CameraView> {
   }
 
   Widget _buildCameraCard(CameraEndpoint endpoint, {bool fullscreen = false}) {
-    final isConnected = _connectionStatus[endpoint.key] ?? false;
-    final isReloading = _isReloading[endpoint.key] == true;
-    final imageData = _cameraImages[endpoint.key];
+    return _CameraCard(
+      key: ValueKey(endpoint.key),
+      endpoint: endpoint,
+      cameraService: widget.cameraService,
+      isConnected: _connectionStatus[endpoint.key] ?? false,
+      reloadVersion: _reloadVersions[endpoint.key] ?? 0,
+      fullscreen: fullscreen,
+      onReloadTap: () => _handleCameraReload(endpoint),
+    );
+  }
+
+  Widget _buildEmptySlot() {
+    return Container(
+      decoration: BoxDecoration(
+        color: _bgCard.withOpacity(0.5),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _border, width: 1),
+      ),
+    );
+  }
+}
+
+/// Independent camera tile that decodes and displays frames for one endpoint
+/// without rebuilding sibling tiles or retaining old frames in [ImageCache].
+class _CameraCard extends StatefulWidget {
+  final CameraEndpoint endpoint;
+  final CameraService cameraService;
+  final bool isConnected;
+  final int reloadVersion;
+  final bool fullscreen;
+  final VoidCallback onReloadTap;
+
+  const _CameraCard({
+    super.key,
+    required this.endpoint,
+    required this.cameraService,
+    required this.isConnected,
+    required this.reloadVersion,
+    required this.fullscreen,
+    required this.onReloadTap,
+  });
+
+  @override
+  State<_CameraCard> createState() => _CameraCardState();
+}
+
+class _CameraCardState extends State<_CameraCard> {
+  static const Color _primary = Color(0xFF1A1A4E);
+  static const Color _primaryLight = Color(0xFF3D3D7A);
+  static const Color _primarySoft = Color(0xFFE8E8F0);
+  static const Color _white = Color(0xFFFFFFFF);
+  static const Color _bgCard = Color(0xFFFFFFFF);
+  static const Color _textSecondary = Color(0xFF3A3A5C);
+  static const Color _textMuted = Color(0xFF6E6E8A);
+  static const Color _border = Color(0xFFDCDCE8);
+  static const Color _error = Color(0xFFEF4444);
+
+  /// Cap per-camera UI decode rate (~15 FPS) so low-end devices stay responsive.
+  static const Duration _minDecodeInterval = Duration(milliseconds: 66);
+
+  StreamSubscription<Uint8List>? _frameSub;
+  ui.Image? _decodedImage;
+  bool _hasDecodeError = false;
+  bool _isReloading = false;
+
+  bool _isDecoding = false;
+  Uint8List? _pendingBytes;
+  DateTime _lastDecodeStarted = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _paceTimer;
+  int _maxTargetWidth = 640;
+  bool _disposed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _subscribe();
+    final initial = widget.cameraService.getLatestFrame(widget.endpoint.key);
+    if (initial != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_disposed && mounted) {
+          _onFrameBytes(initial);
+        }
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _CameraCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.endpoint.key != widget.endpoint.key ||
+        oldWidget.cameraService != widget.cameraService) {
+      _subscribe();
+    }
+    if (widget.reloadVersion != oldWidget.reloadVersion) {
+      setState(() {
+        _isReloading = true;
+      });
+    }
+  }
+
+  void _subscribe() {
+    _frameSub?.cancel();
+    _frameSub = widget.cameraService.getImageStream(widget.endpoint.key).listen(
+      _onFrameBytes,
+      onError: (error) => debugPrint(
+        '[CameraView] Frame stream error [${widget.endpoint.key}]: $error',
+      ),
+    );
+  }
+
+  void _onFrameBytes(Uint8List bytes) {
+    if (_disposed || !mounted) return;
+    _pendingBytes = bytes;
+    if (_isDecoding) return;
+
+    final elapsed = DateTime.now().difference(_lastDecodeStarted);
+    if (elapsed < _minDecodeInterval) {
+      _paceTimer?.cancel();
+      _paceTimer = Timer(_minDecodeInterval - elapsed, _drainPendingFrame);
+      return;
+    }
+
+    _drainPendingFrame();
+  }
+
+  Future<void> _drainPendingFrame() async {
+    if (_disposed || !mounted || _isDecoding) return;
+    final bytes = _pendingBytes;
+    if (bytes == null) return;
+    _pendingBytes = null;
+
+    _isDecoding = true;
+    _lastDecodeStarted = DateTime.now();
+
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    ui.Image? nextImage;
+
+    try {
+      buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+
+      // Downscale oversized frames to the tile's pixel width without upscaling.
+      final int naturalWidth = descriptor.width;
+      final int? targetWidth =
+          (_maxTargetWidth > 0 && naturalWidth > _maxTargetWidth)
+              ? _maxTargetWidth
+              : null;
+
+      codec = await descriptor.instantiateCodec(targetWidth: targetWidth);
+      final frame = await codec.getNextFrame();
+      nextImage = frame.image;
+    } catch (e) {
+      debugPrint(
+        '[CameraView] Image decode failed [${widget.endpoint.key}]: $e',
+      );
+      if (!_disposed && mounted) {
+        setState(() {
+          _hasDecodeError = true;
+          _isReloading = false;
+        });
+      }
+    } finally {
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer?.dispose();
+      _isDecoding = false;
+    }
+
+    if (nextImage != null) {
+      if (_disposed || !mounted) {
+        nextImage.dispose();
+        return;
+      }
+      final oldImage = _decodedImage;
+      setState(() {
+        _decodedImage = nextImage;
+        _hasDecodeError = false;
+        _isReloading = false;
+      });
+      if (oldImage != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          oldImage.dispose();
+        });
+      }
+    }
+
+    if (!_disposed && mounted && _pendingBytes != null) {
+      final elapsed = DateTime.now().difference(_lastDecodeStarted);
+      if (elapsed >= _minDecodeInterval) {
+        unawaited(_drainPendingFrame());
+      } else {
+        _paceTimer?.cancel();
+        _paceTimer = Timer(_minDecodeInterval - elapsed, _drainPendingFrame);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _paceTimer?.cancel();
+    _frameSub?.cancel();
+    _decodedImage?.dispose();
+    _decodedImage = null;
+    _pendingBytes = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isConnected = widget.isConnected;
 
     return Container(
       decoration: BoxDecoration(
@@ -388,7 +561,7 @@ class _CameraViewState extends State<CameraView> {
               children: [
                 Expanded(
                   child: Text(
-                    endpoint.label,
+                    widget.endpoint.label,
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w800,
@@ -399,7 +572,7 @@ class _CameraViewState extends State<CameraView> {
                   ),
                 ),
                 GestureDetector(
-                  onTap: () => _handleCameraReload(endpoint),
+                  onTap: widget.onReloadTap,
                   child: Padding(
                     padding: const EdgeInsets.only(left: 4),
                     child: Icon(
@@ -432,7 +605,17 @@ class _CameraViewState extends State<CameraView> {
             ),
           ),
           Expanded(
-            child: _buildFrameBody(isConnected, isReloading, imageData),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final dpr = MediaQuery.devicePixelRatioOf(context);
+                final maxCap = widget.fullscreen ? 1600 : 960;
+                if (constraints.maxWidth.isFinite && constraints.maxWidth > 0) {
+                  _maxTargetWidth =
+                      (constraints.maxWidth * dpr).round().clamp(240, maxCap);
+                }
+                return _buildFrameBody(isConnected);
+              },
+            ),
           ),
           Container(
             width: double.infinity,
@@ -445,7 +628,7 @@ class _CameraViewState extends State<CameraView> {
               ),
             ),
             child: Text(
-              '${endpoint.ip}:${endpoint.port}',
+              '${widget.endpoint.ip}:${widget.endpoint.port}',
               style: TextStyle(
                 fontSize: 10,
                 color: isConnected ? _primary.withOpacity(0.8) : _textMuted,
@@ -461,34 +644,33 @@ class _CameraViewState extends State<CameraView> {
     );
   }
 
-  Widget _buildFrameBody(
-    bool isConnected,
-    bool isReloading,
-    Uint8List? imageData,
-  ) {
-    if (imageData != null) {
+  Widget _buildFrameBody(bool isConnected) {
+    if (_decodedImage != null) {
       return ClipRRect(
         borderRadius: BorderRadius.zero,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            Image.memory(
-              imageData,
+            RawImage(
+              image: _decodedImage,
               fit: BoxFit.cover,
-              gaplessPlayback: true,
-              errorBuilder: (_, __, ___) => _buildStatusPlaceholder(
-                icon: Icons.broken_image_rounded,
-                label: 'Decode Error',
-                isConnected: false,
-              ),
+              filterQuality: FilterQuality.low,
             ),
-            if (!isConnected || isReloading)
+            if (!isConnected || _isReloading)
               Container(
                 color: Colors.black.withOpacity(0.45),
-                child: Center(child: _buildStatusText(isReloading)),
+                child: Center(child: _buildStatusText(_isReloading)),
               ),
           ],
         ),
+      );
+    }
+
+    if (_hasDecodeError) {
+      return _buildStatusPlaceholder(
+        icon: Icons.broken_image_rounded,
+        label: 'Decode Error',
+        isConnected: false,
       );
     }
 
@@ -496,12 +678,12 @@ class _CameraViewState extends State<CameraView> {
       icon: isConnected
           ? Icons.videocam_rounded
           : Icons.videocam_off_rounded,
-      label: isReloading
+      label: _isReloading
           ? 'Reloading...'
           : isConnected
               ? 'Waiting for frame...'
               : 'No signal',
-      isConnected: isConnected || isReloading,
+      isConnected: isConnected || _isReloading,
     );
   }
 
@@ -577,16 +759,6 @@ class _CameraViewState extends State<CameraView> {
               textAlign: TextAlign.center,
             ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildEmptySlot() {
-    return Container(
-      decoration: BoxDecoration(
-        color: _bgCard.withOpacity(0.5),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: _border, width: 1),
       ),
     );
   }

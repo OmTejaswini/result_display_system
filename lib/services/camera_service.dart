@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import '../config/camera_config.dart';
 
@@ -46,7 +45,7 @@ class CameraService {
   final Map<String, Socket> _connectedSockets = {};
 
   /// Per-camera image reassembly buffers.
-  final Map<String, BytesBuilder> _imageBuffers = {};
+  final Map<String, _FrameBuffer> _imageBuffers = {};
 
   /// Latest decoded image frame per camera.
   final Map<String, Uint8List?> _latestFrames = {};
@@ -208,7 +207,7 @@ class CameraService {
       }
 
       _connectedSockets[cameraKey] = socket;
-      _imageBuffers[cameraKey] = BytesBuilder();
+      _imageBuffers[cameraKey] = _FrameBuffer();
 
       _imageStreamControllers.putIfAbsent(
         cameraKey,
@@ -218,6 +217,10 @@ class CameraService {
       if (!_connectionController.isClosed) {
         _connectionController.add(List.unmodifiable(_connectedSockets.keys));
       }
+
+      try {
+        socket.setOption(SocketOption.tcpNoDelay, true);
+      } catch (_) {}
 
       socket.write('IMAGE\n');
       debugPrint('[CameraService] IMAGE request sent -> $cameraKey');
@@ -313,77 +316,173 @@ class CameraService {
 
   // ── Internal — 4-byte big-endian framed image parsing ─────────────────────
 
+  static const int _maxFrameBytes = 15 * 1024 * 1024;
+  static const int _maxFramesPerChunk = 120;
+
+  @visibleForTesting
+  void processIncomingBytesForTest(String cameraKey, Uint8List data) {
+    _imageBuffers.putIfAbsent(cameraKey, () => _FrameBuffer());
+    _imageStreamControllers.putIfAbsent(
+      cameraKey,
+      () => StreamController<Uint8List>.broadcast(),
+    );
+    _handleImageData(cameraKey, data);
+  }
+
   void _handleImageData(String cameraKey, Uint8List data) {
     final buffer = _imageBuffers[cameraKey];
     if (buffer == null) return;
 
-    buffer.add(data);
-
-    if (buffer.length > 20 * 1024 * 1024) {
+    if (!buffer.append(data)) {
       debugPrint('[CameraService] Buffer overflow for $cameraKey - resetting');
-      _imageBuffers[cameraKey] = BytesBuilder();
       return;
     }
 
-    while (true) {
-      final bytes = buffer.toBytes();
+    Uint8List? latestValidFrame;
+    int framesParsed = 0;
 
-      if (bytes.length < 4) break;
+    while (framesParsed < _maxFramesPerChunk) {
+      final available = buffer.length;
+      if (available < 4) break;
 
-      final frameSize =
-          (bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3];
+      final b0 = buffer[0];
+      final b1 = buffer[1];
+      final b2 = buffer[2];
+      final b3 = buffer[3];
 
-      if (frameSize <= 0 || frameSize > 15 * 1024 * 1024) {
-        debugPrint(
-          '[CameraService] Bogus frame size ($frameSize) for $cameraKey - resetting buffer',
-        );
-        _imageBuffers[cameraKey] = BytesBuilder();
-        break;
-      }
+      int headerBytes = 4;
+      int frameSize = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
 
-      if (bytes.length < 4 + frameSize) break;
+      if (frameSize <= 0 || frameSize > _maxFrameBytes) {
+        // Wait for at least 8 bytes before checking 8-byte / 4-byte LE fallback.
+        if (available < 8) break;
 
-      final payload = Uint8List.sublistView(bytes, 4, 4 + frameSize);
+        final leLow = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+        final highWord =
+            buffer[4] | (buffer[5] << 8) | (buffer[6] << 16) | (buffer[7] << 24);
 
-      // Accept raw PNG, raw JPEG, or pickle-wrapped JPEG starting at FF D8.
-      Uint8List? imageData;
-      if (_isPng(payload)) {
-        imageData = payload;
-      } else {
-        final jpegStart = _findJpegStart(payload);
-        if (jpegStart != -1) {
-          imageData = Uint8List.sublistView(payload, jpegStart);
+        bool recovered = false;
+        if (highWord == 0 &&
+            leLow > 0 &&
+            leLow <= _maxFrameBytes &&
+            (available == 8 ||
+                _looksLikeFramePayload(buffer.view(8, available)))) {
+          headerBytes = 8;
+          frameSize = leLow;
+          recovered = true;
+        } else if (leLow > 0 &&
+            leLow <= _maxFrameBytes &&
+            _looksLikeFramePayload(buffer.view(4, available))) {
+          headerBytes = 4;
+          frameSize = leLow;
+          recovered = true;
+        }
+
+        if (!recovered) {
+          debugPrint(
+            '[CameraService] Bogus frame size ($frameSize) for $cameraKey - resetting buffer',
+          );
+          buffer.clear();
+          break;
         }
       }
+
+      if (available < headerBytes + frameSize) break;
+
+      final payloadView = buffer.view(headerBytes, headerBytes + frameSize);
+      final imageData = _extractImageBytes(payloadView);
 
       if (imageData != null) {
-        _latestFrames[cameraKey] = imageData;
-        final ctrl = _imageStreamControllers[cameraKey];
-        if (ctrl != null && !ctrl.isClosed) {
-          ctrl.add(imageData);
-        }
+        latestValidFrame = imageData;
       } else {
         debugPrint(
           '[CameraService] No valid image marker found for $cameraKey - skipping frame',
         );
       }
 
-      _imageBuffers[cameraKey] = BytesBuilder()
-        ..add(Uint8List.sublistView(bytes, 4 + frameSize));
+      buffer.consume(headerBytes + frameSize);
+      framesParsed++;
+    }
+
+    if (latestValidFrame != null) {
+      _latestFrames[cameraKey] = latestValidFrame;
+      final ctrl = _imageStreamControllers[cameraKey];
+      if (ctrl != null && !ctrl.isClosed) {
+        ctrl.add(latestValidFrame);
+      }
     }
   }
 
-  bool _isPng(Uint8List data) {
-    return data.length >= 4 &&
-        data[0] == 0x89 &&
-        data[1] == 0x50 &&
-        data[2] == 0x4E &&
-        data[3] == 0x47;
+  bool _looksLikeFramePayload(Uint8List data) {
+    if (data.length < 2) return false;
+    // JPEG (FF D8), PNG (89 50 4E 47), or Python pickle protocol 2..5 (80 02..05)
+    if (data[0] == 0xFF && data[1] == 0xD8) return true;
+    if (_isPngAt(data, 0)) return true;
+    if (data[0] == 0x80 && data[1] >= 0x02 && data[1] <= 0x05) return true;
+    return false;
   }
 
-  int _findJpegStart(Uint8List data) {
-    for (int i = 0; i < data.length - 1; i++) {
-      if (data[i] == 0xFF && data[i + 1] == 0xD8) return i;
+  Uint8List? _extractImageBytes(Uint8List payload) {
+    if (payload.length < 4) return null;
+
+    if (_isPngAt(payload, 0)) {
+      return Uint8List.fromList(payload);
+    }
+
+    if (payload[0] == 0xFF && payload[1] == 0xD8) {
+      return Uint8List.fromList(payload);
+    }
+
+    int jpegStart = _findJpegStart(payload, requireThirdFf: true);
+    if (jpegStart == -1) {
+      jpegStart = _findJpegStart(payload, requireThirdFf: false);
+    }
+    if (jpegStart != -1) {
+      int jpegEnd = payload.length;
+      final scanStart =
+          (payload.length - 128).clamp(jpegStart + 2, payload.length);
+      for (int i = payload.length - 2; i >= scanStart; i--) {
+        if (payload[i] == 0xFF && payload[i + 1] == 0xD9) {
+          jpegEnd = i + 2;
+          break;
+        }
+      }
+      return Uint8List.fromList(
+        Uint8List.sublistView(payload, jpegStart, jpegEnd),
+      );
+    }
+
+    final pngStart = _findPngStart(payload);
+    if (pngStart != -1) {
+      return Uint8List.fromList(Uint8List.sublistView(payload, pngStart));
+    }
+
+    return null;
+  }
+
+  bool _isPngAt(Uint8List data, int offset) {
+    return offset + 4 <= data.length &&
+        data[offset] == 0x89 &&
+        data[offset + 1] == 0x50 &&
+        data[offset + 2] == 0x4E &&
+        data[offset + 3] == 0x47;
+  }
+
+  int _findPngStart(Uint8List data) {
+    for (int i = 0; i <= data.length - 4; i++) {
+      if (_isPngAt(data, i)) return i;
+    }
+    return -1;
+  }
+
+  int _findJpegStart(Uint8List data, {required bool requireThirdFf}) {
+    final limit = requireThirdFf ? data.length - 2 : data.length - 1;
+    for (int i = 0; i < limit; i++) {
+      if (data[i] == 0xFF && data[i + 1] == 0xD8) {
+        if (!requireThirdFf || data[i + 2] == 0xFF) {
+          return i;
+        }
+      }
     }
     return -1;
   }
@@ -400,10 +499,88 @@ class CameraService {
   }
 
   void _disconnectAll() {
-    for (final socket in _connectedSockets.values) {
-      socket.destroy();
-    }
+    final sockets = List<Socket>.from(_connectedSockets.values);
     _connectedSockets.clear();
     _imageBuffers.clear();
+    for (final socket in sockets) {
+      socket.destroy();
+    }
+  }
+}
+
+/// Reusable, compactable byte buffer for TCP frame reassembly without O(N^2)
+/// copies across incoming socket chunks.
+class _FrameBuffer {
+  static const int _initialCapacity = 64 * 1024;
+  static const int _maxCapacity = 20 * 1024 * 1024;
+  static const int _shrinkThreshold = 2 * 1024 * 1024;
+
+  Uint8List _buf = Uint8List(_initialCapacity);
+  int _read = 0;
+  int _write = 0;
+
+  int get length => _write - _read;
+
+  int operator [](int index) => _buf[_read + index];
+
+  bool append(Uint8List chunk) {
+    if (chunk.isEmpty) return true;
+    final needed = chunk.length;
+    if (length + needed > _maxCapacity) {
+      clear();
+      return false;
+    }
+
+    if (_buf.length - _write < needed) {
+      if (_read > 0) {
+        final unread = length;
+        if (unread > 0) {
+          _buf.setRange(0, unread, _buf, _read);
+        }
+        _read = 0;
+        _write = unread;
+      }
+
+      if (_buf.length - _write < needed) {
+        int newCap = _buf.length;
+        final required = _write + needed;
+        while (newCap < required) {
+          newCap *= 2;
+        }
+        if (newCap > _maxCapacity) newCap = _maxCapacity;
+        final next = Uint8List(newCap);
+        if (_write > 0) {
+          next.setRange(0, _write, _buf, 0);
+        }
+        _buf = next;
+      }
+    }
+
+    _buf.setRange(_write, _write + needed, chunk);
+    _write += needed;
+    return true;
+  }
+
+  Uint8List view(int start, int end) {
+    return Uint8List.sublistView(_buf, _read + start, _read + end);
+  }
+
+  void consume(int count) {
+    _read += count;
+    if (_read >= _write) {
+      _read = 0;
+      _write = 0;
+      if (_buf.length > _shrinkThreshold) {
+        _buf = Uint8List(_initialCapacity);
+      }
+    }
+  }
+
+  void clear() {
+    _read = 0;
+    _write = 0;
+    if (_buf.length > _shrinkThreshold) {
+      _buf = Uint8List(_initialCapacity);
+    }
   }
 }
