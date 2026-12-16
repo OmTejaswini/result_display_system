@@ -52,12 +52,24 @@ class _CountingScreenState extends State<CountingScreen> {
   final Map<String, int> _allCuTotalPolled = {};
   final Map<String, Map<String, int>> _cuResultsByCuId = {};
 
+  // ── Per-CU serialized event queues ─────────────────────────────────────────
+  final List<Future<void>> _cuEventQueues = List<Future<void>>.filled(
+    4,
+    Future<void>.value(),
+  );
+
   String _getCuIdentifier(int cuIndex) {
     final slnum = _cuSlnum[cuIndex];
     if (slnum != null && slnum.trim().isNotEmpty) {
       return slnum.trim();
     }
-    return AppConfig.cuHosts[cuIndex];
+    if (cuIndex >= 0 && cuIndex < AppConfig.cuHosts.length) {
+      final host = AppConfig.cuHosts[cuIndex];
+      final hasDuplicateHost =
+          AppConfig.cuHosts.where((h) => h == host).length > 1;
+      return hasDuplicateHost ? '$host:${AppConfig.cuPortAt(cuIndex)}' : host;
+    }
+    return 'CU-0${cuIndex + 1}';
   }
 
   // ── Header ────────────────────────────────────────────────────────────────
@@ -323,12 +335,13 @@ class _CountingScreenState extends State<CountingScreen> {
       () => _syncScroll(_cumScrollController, _candScrollController),
     );
 
-    // Create one CuConnectionService per CU.
-    _cuServices = List.generate(4, (i) {
+    // Create one CuConnectionService per configured CU (up to 4).
+    final configuredCount = math.min(AppConfig.cuHosts.length, 4);
+    _cuServices = List.generate(configuredCount, (i) {
       return CuConnectionService(
         cuId: 'CU-0${i + 1}',
         cuIp: AppConfig.cuHosts[i],
-        cuPort: AppConfig.cuPorts[i],
+        cuPort: AppConfig.cuPortAt(i),
         connectTimeout: Duration(seconds: AppConfig.cuConnectTimeoutSeconds),
         reconnectInterval: Duration(
           seconds: AppConfig.cuReconnectIntervalSeconds,
@@ -338,10 +351,9 @@ class _CountingScreenState extends State<CountingScreen> {
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _loadPersistedState();
-      await _loadConstituencyCandidates();
-      if (mounted) {
-        _startAllCuServices();
-      }
+      if (!mounted) return;
+      _startAllCuServices();
+      unawaited(_loadConstituencyCandidates());
     });
   }
 
@@ -421,21 +433,32 @@ class _CountingScreenState extends State<CountingScreen> {
   }
 
   void _startAllCuServices() {
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < _cuServices.length; i++) {
       final cuIndex = i;
       final sub = _cuServices[cuIndex].events.listen((event) {
-        _handleCuEvent(cuIndex, event);
+        _enqueueCuEvent(cuIndex, event);
       });
       _cuSubs.add(sub);
       _cuServices[cuIndex].start();
     }
   }
 
+  void _enqueueCuEvent(int cuIndex, CuEvent event) {
+    _cuEventQueues[cuIndex] = _cuEventQueues[cuIndex].then((_) async {
+      if (!mounted) return;
+      try {
+        await _handleCuEvent(cuIndex, event);
+      } catch (e, st) {
+        debugPrint('[CountingScreen] CU-0${cuIndex + 1} event error: $e\n$st');
+      }
+    });
+  }
+
   // ═══════════════════════════════════════════════════════════════════════════
   // CU Event Handling
   // ═══════════════════════════════════════════════════════════════════════════
 
-  void _handleCuEvent(int cuIndex, CuEvent event) {
+  Future<void> _handleCuEvent(int cuIndex, CuEvent event) async {
     switch (event.type) {
       case CuEventType.connected:
         if (mounted) {
@@ -459,6 +482,8 @@ class _CountingScreenState extends State<CountingScreen> {
 
       case CuEventType.preData:
         if (!mounted) return;
+        int? polledToPersist;
+        String? polledCuId;
         setState(() {
           if (event.slnum != null && event.slnum!.isNotEmpty) {
             final newSlnum = event.slnum!.trim();
@@ -482,9 +507,8 @@ class _CountingScreenState extends State<CountingScreen> {
               0,
               (a, b) => a + b,
             );
-
-            // Persist total polled votes to database in background
-            _database.updateControlUnitTotalPolled(cuIdentifier, polled);
+            polledToPersist = polled;
+            polledCuId = cuIdentifier;
           }
           if (event.candidateCount != null) {
             _cuCandidateCount[cuIndex] = event.candidateCount!;
@@ -494,10 +518,20 @@ class _CountingScreenState extends State<CountingScreen> {
             _cuPreDataLines[cuIndex].add(event.raw);
           }
         });
+        if (polledToPersist != null && polledCuId != null) {
+          try {
+            await _database.updateControlUnitTotalPolled(
+              polledCuId!,
+              polledToPersist!,
+            );
+          } catch (e) {
+            debugPrint('DB total polled update error ($polledCuId): $e');
+          }
+        }
         break;
 
       case CuEventType.candidate:
-        _handleCandidateEvent(cuIndex, event);
+        await _handleCandidateEvent(cuIndex, event);
         break;
 
       case CuEventType.end:
@@ -516,10 +550,8 @@ class _CountingScreenState extends State<CountingScreen> {
     if (event.candKey == null) return;
     final key = event.candKey!;
     final votes = event.candVotes ?? 0;
-    final cuIp = AppConfig.cuHosts[cuIndex];
-    final slnum = _cuSlnum[cuIndex] ?? '';
     // Identify CU by unique CU ID (SLNUM or fallback)
-    final cuIdentifier = slnum.trim().isNotEmpty ? slnum.trim() : cuIp;
+    final cuIdentifier = _getCuIdentifier(cuIndex);
     final msgId = '$cuIdentifier|$key|$votes';
 
     // Update in-memory per-CU map immediately
@@ -1814,7 +1846,7 @@ class _CountingScreenState extends State<CountingScreen> {
     for (final svc in _cuServices) {
       svc.dispose();
     }
-    _database.close();
+    unawaited(_database.close().catchError((Object _) {}));
     super.dispose();
   }
 
@@ -2544,6 +2576,7 @@ class _CountingScreenState extends State<CountingScreen> {
             File(candidate.symbolPath),
             width: symbolSize,
             height: symbolSize,
+            cacheWidth: (symbolSize * 2).round().clamp(64, 256),
             fit: BoxFit.contain,
             errorBuilder: (_, __, ___) => Icon(
               Icons.image_not_supported_rounded,

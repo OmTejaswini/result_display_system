@@ -2,8 +2,9 @@
 // Independent TCP connection and protocol parser for ONE Control Unit.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -55,9 +56,12 @@ class CuConnectionService {
   Socket? _socket;
   StreamSubscription<Uint8List>? _socketSub;
   Timer? _reconnectTimer;
-  String _receiveBuffer = '';
+  final List<int> _receiveBytes = <int>[];
   bool _disposed = false;
   bool _connected = false;
+  bool _isConnecting = false;
+  bool _receivedDataInSession = false;
+  int _consecutiveFailures = 0;
 
   final StreamController<CuEvent> _controller =
       StreamController<CuEvent>.broadcast();
@@ -77,11 +81,33 @@ class CuConnectionService {
 
   void start() {
     if (_disposed) return;
+    if (cuIp.trim().isEmpty || cuPort <= 0 || cuPort > 65535) {
+      debugPrint('[$cuId] Invalid endpoint "$cuIp:$cuPort" - skipping connect.');
+      return;
+    }
     _connect();
+  }
+
+  /// Sends a TEXT trigger if currently connected.
+  Future<bool> sendTextTrigger() async {
+    final socket = _socket;
+    if (_disposed || !_connected || socket == null) return false;
+    try {
+      socket.write('TEXT\n');
+      await socket.flush();
+      debugPrint('[$cuId] TEXT trigger sent.');
+      return true;
+    } catch (e) {
+      debugPrint('[$cuId] TEXT trigger failed: $e');
+      _onDisconnect(socket);
+      return false;
+    }
   }
 
   Future<void> dispose() async {
     _disposed = true;
+    _connected = false;
+    _isConnecting = false;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     await _socketSub?.cancel();
@@ -90,13 +116,15 @@ class CuConnectionService {
       _socket?.destroy();
     } catch (_) {}
     _socket = null;
+    _receiveBytes.clear();
     await _controller.close();
   }
 
   // ── Connection ──────────────────────────────────────────────────────────────
 
   Future<void> _connect() async {
-    if (_disposed || _connected) return;
+    if (_disposed || _connected || _isConnecting) return;
+    _isConnecting = true;
     debugPrint('[$cuId] Connecting to $cuIp:$cuPort …');
     try {
       final socket = await Socket.connect(
@@ -108,41 +136,64 @@ class CuConnectionService {
         socket.destroy();
         return;
       }
+
       _socket = socket;
       _connected = true;
-      _receiveBuffer = '';
+      _receivedDataInSession = false;
+      _consecutiveFailures = 0;
+      _receiveBytes.clear();
+
+      try {
+        socket.setOption(SocketOption.tcpNoDelay, true);
+      } catch (_) {}
+
+      // Attach listener before writing TEXT so early data or immediate close
+      // cannot be missed.
+      _socketSub = socket.listen(
+        _onData,
+        onError: (e) {
+          debugPrint('[$cuId] Socket error: $e');
+          _onDisconnect(socket);
+        },
+        onDone: () {
+          debugPrint('[$cuId] Socket closed.');
+          _onDisconnect(socket);
+        },
+        cancelOnError: false,
+      );
 
       _emit(CuEvent(cuId: cuId, cuIp: cuIp, type: CuEventType.connected));
 
       // Send TEXT trigger so the CU starts sending data.
       try {
         socket.write('TEXT\n');
-        await socket.flush();
+        unawaited(
+          socket.flush().catchError((Object e) {
+            debugPrint('[$cuId] TEXT flush error: $e');
+            _onDisconnect(socket);
+          }),
+        );
         debugPrint('[$cuId] TEXT trigger sent.');
       } catch (e) {
         debugPrint('[$cuId] TEXT trigger failed: $e');
+        _onDisconnect(socket);
       }
-
-      _socketSub = socket.listen(
-        _onData,
-        onError: (e) {
-          debugPrint('[$cuId] Socket error: $e');
-          _onDisconnect();
-        },
-        onDone: () {
-          debugPrint('[$cuId] Socket closed.');
-          _onDisconnect();
-        },
-        cancelOnError: false,
-      );
     } catch (e) {
       debugPrint('[$cuId] Connection failed: $e');
-      _scheduleReconnect();
+      _consecutiveFailures++;
+      _scheduleReconnect(useBackoff: true);
+    } finally {
+      _isConnecting = false;
     }
   }
 
-  void _onDisconnect() {
+  void _onDisconnect([Socket? sourceSocket]) {
     if (_disposed) return;
+    if (sourceSocket != null && _socket != null && !identical(_socket, sourceSocket)) {
+      return;
+    }
+    final hadConnected = _connected;
+    final hadData = _receivedDataInSession;
     _connected = false;
     _socketSub?.cancel();
     _socketSub = null;
@@ -150,29 +201,62 @@ class CuConnectionService {
       _socket?.destroy();
     } catch (_) {}
     _socket = null;
-    _emit(CuEvent(cuId: cuId, cuIp: cuIp, type: CuEventType.disconnected));
-    _scheduleReconnect();
+    _receiveBytes.clear();
+
+    if (hadConnected) {
+      _emit(CuEvent(cuId: cuId, cuIp: cuIp, type: CuEventType.disconnected));
+    }
+
+    if (!hadData) {
+      _consecutiveFailures++;
+    } else {
+      _consecutiveFailures = 0;
+    }
+    _scheduleReconnect(useBackoff: !hadData);
   }
 
-  void _scheduleReconnect() {
+  void _scheduleReconnect({bool useBackoff = false}) {
     if (_disposed) return;
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(reconnectInterval, () {
-      if (!_disposed && !_connected) _connect();
+
+    Duration delay = reconnectInterval;
+    if (useBackoff && reconnectInterval.inSeconds > 2) {
+      final expSeconds = math.min(
+        reconnectInterval.inSeconds,
+        1 << math.min(_consecutiveFailures, 5), // 2, 4, 8, 16, 32s capped
+      );
+      delay = Duration(seconds: math.max(2, expSeconds));
+    }
+
+    _reconnectTimer = Timer(delay, () {
+      if (!_disposed && !_connected && !_isConnecting) {
+        _connect();
+      }
     });
-    debugPrint('[$cuId] Reconnect in ${reconnectInterval.inSeconds}s.');
+    debugPrint('[$cuId] Reconnect in ${delay.inSeconds}s.');
   }
 
   // ── Data handling ───────────────────────────────────────────────────────────
 
   void _onData(Uint8List bytes) {
-    _receiveBuffer += String.fromCharCodes(bytes);
-    final lines = _receiveBuffer.split('\n');
-    _receiveBuffer = lines.removeLast(); // keep partial last line
-    for (final raw in lines) {
-      final line = raw.trim();
-      if (line.isEmpty) continue;
-      _parseLine(line);
+    if (bytes.isEmpty) return;
+    _receivedDataInSession = true;
+    _receiveBytes.addAll(bytes);
+
+    int start = 0;
+    for (int i = 0; i < _receiveBytes.length; i++) {
+      if (_receiveBytes[i] == 0x0A) {
+        final lineBytes = _receiveBytes.sublist(start, i);
+        start = i + 1;
+        final line = utf8.decode(lineBytes, allowMalformed: true).trim();
+        if (line.isNotEmpty) {
+          _parseLine(line);
+        }
+      }
+    }
+
+    if (start > 0) {
+      _receiveBytes.removeRange(0, start);
     }
   }
 
@@ -243,9 +327,10 @@ class CuConnectionService {
       if (parts.length >= 3) {
         votes = int.tryParse(parts[2].trim()) ?? 0;
       } else if (parts.length >= 2) {
+        final second = parts[1].trim();
         final vm = RegExp(r'^VOTES-(\d+)$', caseSensitive: false)
-            .firstMatch(parts[1].trim());
-        votes = vm == null ? 0 : int.parse(vm.group(1)!);
+            .firstMatch(second);
+        votes = vm != null ? int.parse(vm.group(1)!) : (int.tryParse(second) ?? 0);
       }
       // messageId: "cuId|SLNUM|candKey|votes" is built in the screen, not here.
       _emit(CuEvent(

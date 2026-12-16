@@ -58,6 +58,8 @@ class CameraService {
 
   /// Auto-reconnection timer.
   Timer? _reconnectTimer;
+  final Map<String, int> _reconnectAttempts = {};
+  final Map<String, DateTime> _nextRetryAt = {};
 
   bool _isRunning = false;
 
@@ -208,6 +210,8 @@ class CameraService {
 
       _connectedSockets[cameraKey] = socket;
       _imageBuffers[cameraKey] = _FrameBuffer();
+      _reconnectAttempts.remove(cameraKey);
+      _nextRetryAt.remove(cameraKey);
 
       _imageStreamControllers.putIfAbsent(
         cameraKey,
@@ -243,6 +247,11 @@ class CameraService {
       );
     } catch (e) {
       debugPrint('[CameraService] Connect failed [$cameraKey]: $e');
+      final attempts = (_reconnectAttempts[cameraKey] ?? 0) + 1;
+      _reconnectAttempts[cameraKey] = attempts;
+      final maxSec = CameraConfig.reconnectInterval.inSeconds.clamp(2, 3600);
+      final expSec = (1 << attempts.clamp(1, 5)).clamp(2, maxSec);
+      _nextRetryAt[cameraKey] = DateTime.now().add(Duration(seconds: expSec));
     } finally {
       _connectingKeys.remove(cameraKey);
     }
@@ -252,15 +261,20 @@ class CameraService {
 
   void _startReconnectionTimer() {
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer.periodic(CameraConfig.reconnectInterval, (_) async {
+    final tickSeconds = CameraConfig.reconnectInterval.inSeconds.clamp(1, 3);
+    _reconnectTimer = Timer.periodic(Duration(seconds: tickSeconds), (_) async {
       if (!_isRunning) return;
 
+      final now = DateTime.now();
       final offline = getEndpoints()
-          .where(
-            (ep) =>
-                !_connectedSockets.containsKey(ep.key) &&
-                !_connectingKeys.contains(ep.key),
-          )
+          .where((ep) {
+            if (_connectedSockets.containsKey(ep.key) ||
+                _connectingKeys.contains(ep.key)) {
+              return false;
+            }
+            final nextAt = _nextRetryAt[ep.key];
+            return nextAt == null || !now.isBefore(nextAt);
+          })
           .toList();
 
       if (offline.isEmpty) return;
@@ -280,6 +294,8 @@ class CameraService {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _connectingKeys.clear();
+    _reconnectAttempts.clear();
+    _nextRetryAt.clear();
     _disconnectAll();
     if (!_connectionController.isClosed) {
       _connectionController.add([]);
@@ -338,7 +354,9 @@ class CameraService {
       return;
     }
 
-    Uint8List? latestValidFrame;
+    Uint8List? latestPayloadSlice;
+    int latestStart = 0;
+    int latestEnd = 0;
     int framesParsed = 0;
 
     while (framesParsed < _maxFramesPerChunk) {
@@ -390,10 +408,12 @@ class CameraService {
       if (available < headerBytes + frameSize) break;
 
       final payloadView = buffer.view(headerBytes, headerBytes + frameSize);
-      final imageData = _extractImageBytes(payloadView);
+      final range = _findImageRange(payloadView);
 
-      if (imageData != null) {
-        latestValidFrame = imageData;
+      if (range != null) {
+        latestPayloadSlice = payloadView;
+        latestStart = range.$1;
+        latestEnd = range.$2;
       } else {
         debugPrint(
           '[CameraService] No valid image marker found for $cameraKey - skipping frame',
@@ -404,7 +424,10 @@ class CameraService {
       framesParsed++;
     }
 
-    if (latestValidFrame != null) {
+    if (latestPayloadSlice != null) {
+      final latestValidFrame = Uint8List.fromList(
+        Uint8List.sublistView(latestPayloadSlice, latestStart, latestEnd),
+      );
       _latestFrames[cameraKey] = latestValidFrame;
       final ctrl = _imageStreamControllers[cameraKey];
       if (ctrl != null && !ctrl.isClosed) {
@@ -422,15 +445,15 @@ class CameraService {
     return false;
   }
 
-  Uint8List? _extractImageBytes(Uint8List payload) {
+  (int, int)? _findImageRange(Uint8List payload) {
     if (payload.length < 4) return null;
 
     if (_isPngAt(payload, 0)) {
-      return Uint8List.fromList(payload);
+      return (0, payload.length);
     }
 
     if (payload[0] == 0xFF && payload[1] == 0xD8) {
-      return Uint8List.fromList(payload);
+      return (0, payload.length);
     }
 
     int jpegStart = _findJpegStart(payload, requireThirdFf: true);
@@ -447,14 +470,12 @@ class CameraService {
           break;
         }
       }
-      return Uint8List.fromList(
-        Uint8List.sublistView(payload, jpegStart, jpegEnd),
-      );
+      return (jpegStart, jpegEnd);
     }
 
     final pngStart = _findPngStart(payload);
     if (pngStart != -1) {
-      return Uint8List.fromList(Uint8List.sublistView(payload, pngStart));
+      return (pngStart, payload.length);
     }
 
     return null;

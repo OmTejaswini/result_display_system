@@ -240,7 +240,12 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
 
-        expect(find.byType(RawImage), findsOneWidget);
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is RawImage && w.fit == BoxFit.cover,
+          ),
+          findsOneWidget,
+        );
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(() async {

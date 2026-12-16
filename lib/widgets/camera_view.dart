@@ -389,11 +389,33 @@ class _CameraCardState extends State<_CameraCard> {
   static const Color _border = Color(0xFFDCDCE8);
   static const Color _error = Color(0xFFEF4444);
 
-  /// Cap per-camera UI decode rate (~15 FPS) so low-end devices stay responsive.
-  static const Duration _minDecodeInterval = Duration(milliseconds: 66);
+  /// Cap per-camera UI decode rate so multiple live feeds stay smooth without
+  /// starving the shared Flutter UI isolate.
+  Duration get _minDecodeInterval => widget.fullscreen
+      ? const Duration(milliseconds: 66)
+      : const Duration(milliseconds: 100);
+
+  /// Serializes heavy image decodes across all camera cards so simultaneous
+  /// arrivals from 2-4 cameras don't spike the UI/raster thread at once.
+  static Future<void> _sharedDecodeTail = Future<void>.value();
+
+  static Future<T> _scheduleDecode<T>(Future<T> Function() task) {
+    final completer = Completer<T>();
+    _sharedDecodeTail = _sharedDecodeTail.then((_) async {
+      try {
+        final result = await task();
+        completer.complete(result);
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+      // Yield back to the event loop so UI input and counting events run cleanly.
+      await Future<void>.delayed(Duration.zero);
+    });
+    return completer.future;
+  }
 
   StreamSubscription<Uint8List>? _frameSub;
-  ui.Image? _decodedImage;
+  final ValueNotifier<ui.Image?> _imageNotifier = ValueNotifier<ui.Image?>(null);
   bool _hasDecodeError = false;
   bool _isReloading = false;
 
@@ -472,19 +494,22 @@ class _CameraCardState extends State<_CameraCard> {
     ui.Image? nextImage;
 
     try {
-      buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      nextImage = await _scheduleDecode(() async {
+        if (_disposed || !mounted) return null;
+        buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+        descriptor = await ui.ImageDescriptor.encoded(buffer!);
 
-      // Downscale oversized frames to the tile's pixel width without upscaling.
-      final int naturalWidth = descriptor.width;
-      final int? targetWidth =
-          (_maxTargetWidth > 0 && naturalWidth > _maxTargetWidth)
-              ? _maxTargetWidth
-              : null;
+        // Downscale oversized frames to the tile's pixel width without upscaling.
+        final int naturalWidth = descriptor!.width;
+        final int? targetWidth =
+            (_maxTargetWidth > 0 && naturalWidth > _maxTargetWidth)
+                ? _maxTargetWidth
+                : null;
 
-      codec = await descriptor.instantiateCodec(targetWidth: targetWidth);
-      final frame = await codec.getNextFrame();
-      nextImage = frame.image;
+        codec = await descriptor!.instantiateCodec(targetWidth: targetWidth);
+        final frame = await codec!.getNextFrame();
+        return frame.image;
+      });
     } catch (e) {
       debugPrint(
         '[CameraView] Image decode failed [${widget.endpoint.key}]: $e',
@@ -507,12 +532,14 @@ class _CameraCardState extends State<_CameraCard> {
         nextImage.dispose();
         return;
       }
-      final oldImage = _decodedImage;
-      setState(() {
-        _decodedImage = nextImage;
-        _hasDecodeError = false;
-        _isReloading = false;
-      });
+      final oldImage = _imageNotifier.value;
+      _imageNotifier.value = nextImage;
+      if (_hasDecodeError || _isReloading) {
+        setState(() {
+          _hasDecodeError = false;
+          _isReloading = false;
+        });
+      }
       if (oldImage != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           oldImage.dispose();
@@ -536,8 +563,9 @@ class _CameraCardState extends State<_CameraCard> {
     _disposed = true;
     _paceTimer?.cancel();
     _frameSub?.cancel();
-    _decodedImage?.dispose();
-    _decodedImage = null;
+    _imageNotifier.value?.dispose();
+    _imageNotifier.value = null;
+    _imageNotifier.dispose();
     _pendingBytes = null;
     super.dispose();
   }
@@ -625,12 +653,12 @@ class _CameraCardState extends State<_CameraCard> {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final dpr = MediaQuery.devicePixelRatioOf(context);
-                final maxCap = widget.fullscreen ? 1600 : 960;
+                final maxCap = widget.fullscreen ? 1600 : 640;
                 if (constraints.maxWidth.isFinite && constraints.maxWidth > 0) {
                   _maxTargetWidth =
                       (constraints.maxWidth * dpr).round().clamp(240, maxCap);
                 }
-                return _buildFrameBody(isConnected);
+                return RepaintBoundary(child: _buildFrameBody(isConnected));
               },
             ),
           ),
@@ -662,45 +690,50 @@ class _CameraCardState extends State<_CameraCard> {
   }
 
   Widget _buildFrameBody(bool isConnected) {
-    if (_decodedImage != null) {
-      return ClipRRect(
-        borderRadius: BorderRadius.zero,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            RawImage(
-              image: _decodedImage,
-              fit: BoxFit.cover,
-              filterQuality: FilterQuality.low,
+    return ValueListenableBuilder<ui.Image?>(
+      valueListenable: _imageNotifier,
+      builder: (context, decodedImage, _) {
+        if (decodedImage != null) {
+          return ClipRRect(
+            borderRadius: BorderRadius.zero,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                RawImage(
+                  image: decodedImage,
+                  fit: BoxFit.cover,
+                  filterQuality: FilterQuality.low,
+                ),
+                if (!isConnected || _isReloading)
+                  Container(
+                    color: Colors.black.withOpacity(0.45),
+                    child: Center(child: _buildStatusText(_isReloading)),
+                  ),
+              ],
             ),
-            if (!isConnected || _isReloading)
-              Container(
-                color: Colors.black.withOpacity(0.45),
-                child: Center(child: _buildStatusText(_isReloading)),
-              ),
-          ],
-        ),
-      );
-    }
+          );
+        }
 
-    if (_hasDecodeError) {
-      return _buildStatusPlaceholder(
-        icon: Icons.broken_image_rounded,
-        label: 'Decode Error',
-        isConnected: false,
-      );
-    }
+        if (_hasDecodeError) {
+          return _buildStatusPlaceholder(
+            icon: Icons.broken_image_rounded,
+            label: 'Decode Error',
+            isConnected: false,
+          );
+        }
 
-    return _buildStatusPlaceholder(
-      icon: isConnected
-          ? Icons.videocam_rounded
-          : Icons.videocam_off_rounded,
-      label: _isReloading
-          ? 'Reloading...'
-          : isConnected
-              ? 'Waiting for frame...'
-              : 'No signal',
-      isConnected: isConnected || _isReloading,
+        return _buildStatusPlaceholder(
+          icon: isConnected
+              ? Icons.videocam_rounded
+              : Icons.videocam_off_rounded,
+          label: _isReloading
+              ? 'Reloading...'
+              : isConnected
+                  ? 'Waiting for frame...'
+                  : 'No signal',
+          isConnected: isConnected || _isReloading,
+        );
+      },
     );
   }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:drift/drift.dart';
@@ -111,6 +112,7 @@ class AppDatabase extends _$AppDatabase {
       }
     },
     beforeOpen: (details) async {
+      await customStatement('PRAGMA busy_timeout=5000');
       await customStatement('PRAGMA journal_mode=WAL');
       await customStatement('PRAGMA foreign_keys=ON');
       try {
@@ -124,6 +126,23 @@ class AppDatabase extends _$AppDatabase {
   // ── Helpers ───────────────────────────────────────────────────────────────
 
   static int _nowMs() => DateTime.now().millisecondsSinceEpoch;
+
+  /// Serializes write transactions so concurrent CU updates never contend on
+  /// SQLite locks or race on getOrCreateControlUnit.
+  Future<void> _writeChain = Future<void>.value();
+
+  Future<T> _withWriteLock<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _writeChain = _writeChain.then((_) async {
+      try {
+        final result = await action();
+        completer.complete(result);
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
 
   // ── App State helpers ──────────────────────────────────────────────────────
 
@@ -181,9 +200,11 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
-  Future<void> markControlUnitDisconnected(String cuIp) async {
-    await (update(controlUnits)..where((t) => t.controlUnitIp.equals(cuIp)))
-        .write(const ControlUnitsCompanion(isConnected: Value(0)));
+  Future<void> markControlUnitDisconnected(String cuIp) {
+    return _withWriteLock(() async {
+      await (update(controlUnits)..where((t) => t.controlUnitIp.equals(cuIp)))
+          .write(const ControlUnitsCompanion(isConnected: Value(0)));
+    });
   }
 
   // ── Core upsert: CU result + cumulative (atomic) ──────────────────────────
@@ -197,11 +218,11 @@ class AppDatabase extends _$AppDatabase {
     required int voteCount,
     DateTime? receivedAt,
     String messageId = '',
-  }) async {
+  }) {
     final now = receivedAt ?? DateTime.now();
     final nowMs = now.millisecondsSinceEpoch;
 
-    await transaction(() async {
+    return _withWriteLock(() => transaction(() async {
       // 1. Ensure the CU row exists.
       final cuId = await getOrCreateControlUnit(controlUnitIp);
 
@@ -307,7 +328,7 @@ class AppDatabase extends _$AppDatabase {
           timestamp: Value(nowMs),
         ),
       );
-    });
+    }));
   }
 
   Future<void> _recalcControlUnitTotals(int cuId) async {
@@ -382,14 +403,16 @@ class AppDatabase extends _$AppDatabase {
   Future<void> updateControlUnitTotalPolled(
     String cuIdentifier,
     int totalPolled,
-  ) async {
-    final cuId = await getOrCreateControlUnit(cuIdentifier);
-    await (update(controlUnits)..where((t) => t.id.equals(cuId))).write(
-      ControlUnitsCompanion(
-        totalPolledVotes: Value(totalPolled),
-        lastConnectedTimestamp: Value(_nowMs()),
-      ),
-    );
+  ) {
+    return _withWriteLock(() => transaction(() async {
+      final cuId = await getOrCreateControlUnit(cuIdentifier);
+      await (update(controlUnits)..where((t) => t.id.equals(cuId))).write(
+        ControlUnitsCompanion(
+          totalPolledVotes: Value(totalPolled),
+          lastConnectedTimestamp: Value(_nowMs()),
+        ),
+      );
+    }));
   }
 
   // ── Total polled across all recorded CUs ──────────────────────────────────
@@ -421,8 +444,8 @@ class AppDatabase extends _$AppDatabase {
 
   // ── Clear results for a CU (reconnect override) ───────────────────────────
 
-  Future<void> clearResultsForCu(String cuIp) async {
-    await transaction(() async {
+  Future<void> clearResultsForCu(String cuIp) {
+    return _withWriteLock(() => transaction(() async {
       final cu = await (select(
         controlUnits,
       )..where((t) => t.controlUnitIp.equals(cuIp))).getSingleOrNull();
@@ -462,7 +485,7 @@ class AppDatabase extends _$AppDatabase {
           totalPolledVotes: Value(0),
         ),
       );
-    });
+    }));
   }
 
   // ── Export ────────────────────────────────────────────────────────────────
@@ -495,8 +518,8 @@ class AppDatabase extends _$AppDatabase {
 
   // ── Hard reset ────────────────────────────────────────────────────────────
 
-  Future<void> hardReset() async {
-    await transaction(() async {
+  Future<void> hardReset() {
+    return _withWriteLock(() => transaction(() async {
       await delete(cuCandidateResults).go();
       await delete(candidateCumulative).go();
       await delete(controlUnits).go();
@@ -517,7 +540,7 @@ class AppDatabase extends _$AppDatabase {
           timestamp: Value(_nowMs()),
         ),
       );
-    });
+    }));
   }
 }
 

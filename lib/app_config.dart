@@ -55,6 +55,13 @@ class AppConfig {
 
   static int get cuPort => cuPorts.isNotEmpty ? cuPorts.first : 65432;
 
+  static int cuPortAt(int index) {
+    if (index >= 0 && index < cuPorts.length) {
+      return cuPorts[index];
+    }
+    return cuPort;
+  }
+
   static List<String> cameraIps = List.from(defaultCameraIps);
   static List<int> cameraPorts = List.from(defaultCameraPorts);
 
@@ -119,7 +126,9 @@ class AppConfig {
           final templateFile = File(templatePath);
           if (!templateFile.existsSync()) {
             await templateFile.writeAsString(_generateDefaultJsonString());
-            debugPrint('[AppConfig] Created default config template at: $templatePath');
+            debugPrint(
+              '[AppConfig] Created default config template at: $templatePath',
+            );
           }
         } catch (e) {
           debugPrint('[AppConfig] Could not auto-generate template config: $e');
@@ -134,7 +143,11 @@ class AppConfig {
     // CU Hosts
     final hostsVal = json['cu_hosts'] ?? json['cuHosts'];
     if (hostsVal is List) {
-      final list = hostsVal.map((e) => e.toString().trim()).toList();
+      final list = hostsVal
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .take(4)
+          .toList();
       if (list.isNotEmpty) {
         cuHosts = list;
       }
@@ -144,30 +157,42 @@ class AppConfig {
     final portsVal = json['cu_ports'] ?? json['cuPorts'];
     if (portsVal is List) {
       final list = <int>[];
-      for (final item in portsVal) {
+      for (final item in portsVal.take(4)) {
         final port = int.tryParse(item.toString());
-        if (port != null && port > 0) list.add(port);
+        if (port != null && port > 0 && port <= 65535) list.add(port);
       }
       if (list.isNotEmpty) {
         cuPorts = list;
       }
+    } else {
+      final portVal = json['cu_port'] ?? json['cuPort'];
+      if (portVal != null) {
+        final port = int.tryParse(portVal.toString());
+        if (port != null && port > 0 && port <= 65535) {
+          cuPorts = List.filled(cuHosts.length, port);
+        }
+      }
     }
 
     // Timeout & Reconnect
-    final timeoutVal = json['cu_connect_timeout_seconds'] ?? json['cuConnectTimeoutSeconds'];
+    final timeoutVal =
+        json['cu_connect_timeout_seconds'] ?? json['cuConnectTimeoutSeconds'];
     if (timeoutVal != null) {
       final t = int.tryParse(timeoutVal.toString());
       if (t != null && t > 0) cuConnectTimeoutSeconds = t;
     }
 
-    final reconnectVal = json['cu_reconnect_interval_seconds'] ?? json['cuReconnectIntervalSeconds'];
+    final reconnectVal =
+        json['cu_reconnect_interval_seconds'] ??
+        json['cuReconnectIntervalSeconds'];
     if (reconnectVal != null) {
       final r = int.tryParse(reconnectVal.toString());
       if (r != null && r > 0) cuReconnectIntervalSeconds = r;
     }
 
     // Paths (Resolve relative paths against baseDir)
-    final datPathVal = json['constituency_dat_path'] ?? json['constituencyDatPath'];
+    final datPathVal =
+        json['constituency_dat_path'] ?? json['constituencyDatPath'];
     if (datPathVal != null) {
       final raw = datPathVal.toString().trim();
       constituencyDatPath = _resolvePath(raw, baseDir);
@@ -249,32 +274,12 @@ class AppConfig {
   static String _generateDefaultJsonString() {
     const encoder = JsonEncoder.withIndent('  ');
     return encoder.convert({
-      'cu_hosts': [
-        '127.0.0.1',
-        '127.0.0.2',
-        '127.0.0.3',
-        '127.0.0.4'
-      ],
-      'cu_ports': [
-        65432,
-        65432,
-        65432,
-        65432
-      ],
+      'cu_hosts': ['127.0.0.1', '127.0.0.2', '127.0.0.3', '127.0.0.4'],
+      'cu_ports': [65432, 65432, 65432, 65432],
       'cu_connect_timeout_seconds': 5,
       'cu_reconnect_interval_seconds': 30,
-      'camera_ips': [
-        '127.0.0.1',
-        '127.0.0.2',
-        '127.0.0.3',
-        '127.0.0.4',
-      ],
-      'camera_ports': [
-        8485,
-        8485,
-        8485,
-        8485,
-      ],
+      'camera_ips': ['127.0.0.1', '127.0.0.2', '127.0.0.3', '127.0.0.4'],
+      'camera_ports': [8485, 8485, 8485, 8485],
       'constituency_dat_path': 'Constituency.dat',
       'symbol_images_dir': 'VVPAT_Slips',
       'default_ac_number': '001',

@@ -50,18 +50,21 @@ class ConstituencyService {
 
     try {
       final bytes = await datFile.readAsBytes();
+      final dirListingCache = <String, Map<String, String>>{};
       // 1. Try parsing binary format (standard EVM/VVPAT binary format)
-      final binaryCandidates = _parseBinary(bytes, baseDir);
+      final binaryCandidates = _parseBinary(bytes, baseDir, dirListingCache);
       if (binaryCandidates != null && binaryCandidates.isNotEmpty) {
         debugPrint(
-            '[ConstituencyService] Loaded ${binaryCandidates.length} candidates from binary Constituency.dat.');
+          '[ConstituencyService] Loaded ${binaryCandidates.length} candidates from binary Constituency.dat.',
+        );
         return binaryCandidates;
       }
 
       // 2. Fallback to text/CSV format
-      final textCandidates = _parseText(bytes, baseDir);
+      final textCandidates = _parseText(bytes, baseDir, dirListingCache);
       debugPrint(
-          '[ConstituencyService] Loaded ${textCandidates.length} candidates from text Constituency.dat.');
+        '[ConstituencyService] Loaded ${textCandidates.length} candidates from text Constituency.dat.',
+      );
       return textCandidates;
     } catch (e) {
       debugPrint('[ConstituencyService] Error reading Constituency.dat: $e');
@@ -85,12 +88,19 @@ class ConstituencyService {
   ///   uint32 BE: unused (v2)
   ///   uint32 BE: symbol path byte length
   ///   UTF-16BE bytes: symbol path (e.g. "E:/Symbols/1.bmp")
-  List<CandidateInfo>? _parseBinary(Uint8List bytes, String baseDir) {
+  List<CandidateInfo>? _parseBinary(
+    Uint8List bytes,
+    String baseDir, [
+    Map<String, Map<String, String>>? dirListingCache,
+  ]) {
     if (bytes.length < 16) return null;
 
     try {
-      final byteData =
-          ByteData.view(bytes.buffer, bytes.offsetInBytes, bytes.lengthInBytes);
+      final byteData = ByteData.view(
+        bytes.buffer,
+        bytes.offsetInBytes,
+        bytes.lengthInBytes,
+      );
       int offset = 0;
 
       final candidateCount = byteData.getUint32(offset, Endian.big);
@@ -113,7 +123,8 @@ class ConstituencyService {
       offset += fontNameLen;
 
       debugPrint(
-          '[ConstituencyService] Binary header: candidates=$candidateCount, langId=$langId, lang="$langName", font="$fontName"');
+        '[ConstituencyService] Binary header: candidates=$candidateCount, langId=$langId, lang="$langName", font="$fontName"',
+      );
 
       final candidates = <CandidateInfo>[];
 
@@ -139,12 +150,19 @@ class ConstituencyService {
         final symPath = _decodeUtf16Be(bytes, offset, symByteLen);
         offset += symByteLen;
 
-        final resolvedPath = _resolveImagePath(candNum, symPath, baseDir);
-        candidates.add(CandidateInfo(
-          number: candNum,
-          name: candName,
-          symbolPath: resolvedPath,
-        ));
+        final resolvedPath = _resolveImagePath(
+          candNum,
+          symPath,
+          baseDir,
+          dirListingCache,
+        );
+        candidates.add(
+          CandidateInfo(
+            number: candNum,
+            name: candName,
+            symbolPath: resolvedPath,
+          ),
+        );
       }
 
       if (candidates.isNotEmpty) {
@@ -157,7 +175,11 @@ class ConstituencyService {
   }
 
   /// Fallback parser for text/CSV formats (e.g. 1, Ajay Kumar, Symbols/1.bmp)
-  List<CandidateInfo> _parseText(Uint8List bytes, String baseDir) {
+  List<CandidateInfo> _parseText(
+    Uint8List bytes,
+    String baseDir, [
+    Map<String, Map<String, String>>? dirListingCache,
+  ]) {
     String content;
     try {
       content = utf8.decode(bytes);
@@ -181,12 +203,10 @@ class ConstituencyService {
       if (num == null) continue;
       final name = parts[1].trim();
       final relPath = parts.sublist(2).join(',').trim();
-      final absPath = _resolveImagePath(num, relPath, baseDir);
-      candidates.add(CandidateInfo(
-        number: num,
-        name: name,
-        symbolPath: absPath,
-      ));
+      final absPath = _resolveImagePath(num, relPath, baseDir, dirListingCache);
+      candidates.add(
+        CandidateInfo(number: num, name: name, symbolPath: absPath),
+      );
     }
     return candidates;
   }
@@ -213,7 +233,10 @@ class ConstituencyService {
     if (norm.existsSync()) return norm;
 
     // Defensive recovery: if backslashes were stripped e.g. "C:UsersPDIC1..."
-    if (clean.length > 3 && clean[1] == ':' && !clean.contains('\\') && !clean.contains('/')) {
+    if (clean.length > 3 &&
+        clean[1] == ':' &&
+        !clean.contains('\\') &&
+        !clean.contains('/')) {
       final reconstructed = _tryReconstructWindowsPath(clean);
       if (reconstructed != null && File(reconstructed).existsSync()) {
         return File(reconstructed);
@@ -227,7 +250,9 @@ class ConstituencyService {
     String s = stripped;
     if (s.startsWith('C:Users')) {
       s = s.replaceFirst('C:Users', r'C:\Users\');
-      final match = RegExp(r'C:\\Users\\([^\\]+)(Downloads|Documents|Desktop|AppData)(.*)').firstMatch(s);
+      final match = RegExp(
+        r'C:\\Users\\([^\\]+)(Downloads|Documents|Desktop|AppData)(.*)',
+      ).firstMatch(s);
       if (match != null) {
         final user = match.group(1);
         final folder = match.group(2);
@@ -286,7 +311,10 @@ class ConstituencyService {
     final norm = Directory(p.normalize(clean));
     if (norm.existsSync()) return norm;
 
-    if (clean.length > 3 && clean[1] == ':' && !clean.contains('\\') && !clean.contains('/')) {
+    if (clean.length > 3 &&
+        clean[1] == ':' &&
+        !clean.contains('\\') &&
+        !clean.contains('/')) {
       final reconstructed = _tryReconstructWindowsPath(clean);
       if (reconstructed != null && Directory(reconstructed).existsSync()) {
         return Directory(reconstructed);
@@ -297,7 +325,12 @@ class ConstituencyService {
 
   /// Resolves the symbol image path for a candidate by checking candidate number
   /// patterns (e.g. Symbol1.bmp, Symbol01.bmp, 1.bmp) across configured directories.
-  String _resolveImagePath(int candidateNumber, String symPath, String baseDir) {
+  String _resolveImagePath(
+    int candidateNumber,
+    String symPath,
+    String baseDir, [
+    Map<String, Map<String, String>>? dirListingCache,
+  ]) {
     final searchDirs = <String>[];
 
     void addDir(String? dirPath) {
@@ -336,7 +369,9 @@ class ConstituencyService {
     if (symPath.isNotEmpty) {
       final directFile = _checkFile(symPath);
       if (directFile != null) {
-        debugPrint('[ConstituencyService] Symbol direct match: ${directFile.path}');
+        debugPrint(
+          '[ConstituencyService] Symbol direct match: ${directFile.path}',
+        );
         return directFile.path;
       }
     }
@@ -374,14 +409,34 @@ class ConstituencyService {
       }
     }
 
-    // Check search directories for each candidate name
+    final cache = dirListingCache ?? <String, Map<String, String>>{};
+    Map<String, String> getDirFiles(String dir) {
+      return cache.putIfAbsent(dir, () {
+        final map = <String, String>{};
+        try {
+          for (final entity in Directory(dir).listSync()) {
+            if (entity is File) {
+              map.putIfAbsent(
+                p.basename(entity.path).toLowerCase(),
+                () => entity.path,
+              );
+            }
+          }
+        } catch (_) {}
+        return map;
+      });
+    }
+
+    // Check search directories for each candidate name via cached listing
     for (final dir in searchDirs) {
+      final filesByLowerName = getDirFiles(dir);
       for (final name in candidateFilenames) {
-        final candidatePath = p.join(dir, name);
-        if (File(candidatePath).existsSync()) {
+        final match = filesByLowerName[name.toLowerCase()];
+        if (match != null) {
           debugPrint(
-              '[ConstituencyService] Symbol resolved: $candidatePath for cand #$candidateNumber');
-          return candidatePath;
+            '[ConstituencyService] Symbol resolved: $match for cand #$candidateNumber',
+          );
+          return match;
         }
       }
     }
@@ -392,23 +447,20 @@ class ConstituencyService {
       caseSensitive: false,
     );
     for (final dir in searchDirs) {
-      try {
-        final entries = Directory(dir).listSync();
-        for (final entity in entries) {
-          if (entity is File) {
-            final fileName = p.basename(entity.path);
-            if (regex.hasMatch(fileName)) {
-              debugPrint(
-                  '[ConstituencyService] Symbol matched via scan: ${entity.path} for cand #$candidateNumber');
-              return entity.path;
-            }
-          }
+      final filesByLowerName = getDirFiles(dir);
+      for (final entry in filesByLowerName.entries) {
+        if (regex.hasMatch(entry.key)) {
+          debugPrint(
+            '[ConstituencyService] Symbol matched via scan: ${entry.value} for cand #$candidateNumber',
+          );
+          return entry.value;
         }
-      } catch (_) {}
+      }
     }
 
     debugPrint(
-        '[ConstituencyService] Symbol not found for cand #$candidateNumber (symPath: $symPath)');
+      '[ConstituencyService] Symbol not found for cand #$candidateNumber (symPath: $symPath)',
+    );
     return '';
   }
 }
