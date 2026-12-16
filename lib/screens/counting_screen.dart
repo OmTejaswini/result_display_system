@@ -443,6 +443,15 @@ class _CountingScreenState extends State<CountingScreen> {
     }
   }
 
+  Future<void> _reloadCu(int cuIndex) async {
+    if (cuIndex < 0 || cuIndex >= _cuServices.length) return;
+    await _cuServices[cuIndex].reload();
+  }
+
+  Future<void> _reloadAllCus() async {
+    await Future.wait(_cuServices.map((svc) => svc.reload()));
+  }
+
   void _enqueueCuEvent(int cuIndex, CuEvent event) {
     _cuEventQueues[cuIndex] = _cuEventQueues[cuIndex].then((_) async {
       if (!mounted) return;
@@ -2050,6 +2059,15 @@ class _CountingScreenState extends State<CountingScreen> {
                         color: _error.withOpacity(0.7),
                       ),
                       SizedBox(width: gapSm),
+                      Tooltip(
+                        message: 'Reconnect All CUs',
+                        child: _buildIconButton(
+                          Icons.refresh_rounded,
+                          _reloadAllCus,
+                          scale,
+                        ),
+                      ),
+                      SizedBox(width: gapSm),
                       _buildIconButton(
                         Icons.download_rounded,
                         _handleExportData,
@@ -3123,6 +3141,26 @@ class _CountingScreenState extends State<CountingScreen> {
                   ),
                 ],
                 const Spacer(),
+                if (cuIndex < _cuServices.length) ...[
+                  Tooltip(
+                    message: 'Reconnect $label',
+                    child: InkWell(
+                      onTap: () => _reloadCu(cuIndex),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: EdgeInsets.all((3 * scale).clamp(2.0, 6.0)),
+                        child: Icon(
+                          Icons.refresh_rounded,
+                          size: _fs(15, scale, min: 11, max: 24),
+                          color: connected
+                              ? _white.withOpacity(0.85)
+                              : _textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 // Connection dot
                 Container(
                   width: (9 * scale).clamp(7.0, 16.0),

@@ -175,6 +175,153 @@ void main() {
         await delayedServer?.close();
       }
     });
+
+    test('automatically reconnects quickly after disconnect/restart even with 30s reconnectInterval', () async {
+      ServerSocket? srv1 = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = srv1.port;
+
+      void serve(ServerSocket srv, String serial, int votes, Completer<void> textSeen) {
+        srv.listen((client) {
+          String buf = '';
+          client.listen((chunk) {
+            buf += utf8.decode(chunk);
+            if (buf.contains('\n')) {
+              buf = '';
+              if (!textSeen.isCompleted) textSeen.complete();
+              client.write(
+                'SLNUM,$serial\n'
+                'CANDIDATES,1\n'
+                'CAND-1,VOTES-$votes\n'
+                'END\n',
+              );
+            }
+          });
+        });
+      }
+
+      final firstText = Completer<void>();
+      final firstClientSockets = <Socket>[];
+      srv1.listen((client) {
+        firstClientSockets.add(client);
+        String buf = '';
+        client.listen((chunk) {
+          buf += utf8.decode(chunk);
+          if (buf.contains('\n')) {
+            buf = '';
+            if (!firstText.isCompleted) firstText.complete();
+            client.write('SLNUM,SN-1\nCAND-1,VOTES-5\nEND\n');
+          }
+        });
+      });
+
+      final cu = CuConnectionService(
+        cuId: 'CU-01',
+        cuIp: '127.0.0.1',
+        cuPort: port,
+        connectTimeout: const Duration(seconds: 2),
+        reconnectInterval: const Duration(seconds: 30),
+      );
+
+      final events = <CuEvent>[];
+      final firstEnd = Completer<void>();
+      final disconnected = Completer<void>();
+      final secondEnd = Completer<void>();
+      int endCount = 0;
+
+      final sub = cu.events.listen((e) {
+        events.add(e);
+        if (e.type == CuEventType.end) {
+          endCount++;
+          if (endCount == 1 && !firstEnd.isCompleted) firstEnd.complete();
+          if (endCount == 2 && !secondEnd.isCompleted) secondEnd.complete();
+        } else if (e.type == CuEventType.disconnected && !disconnected.isCompleted) {
+          disconnected.complete();
+        }
+      });
+
+      ServerSocket? srv2;
+      try {
+        cu.start();
+        await firstText.future.timeout(const Duration(seconds: 3));
+        await firstEnd.future.timeout(const Duration(seconds: 3));
+
+        // Simulate Python app closing / restarting
+        for (final s in firstClientSockets) {
+          s.destroy();
+        }
+        await srv1.close();
+        srv1 = null;
+
+        await disconnected.future.timeout(const Duration(seconds: 3));
+        expect(cu.isConnected, isFalse);
+
+        // Wait briefly while offline, then start the server again
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        final secondText = Completer<void>();
+        srv2 = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+        serve(srv2, 'SN-2', 9, secondText);
+
+        // Should reconnect automatically in ~2s (not 30s) and receive new data
+        await secondText.future.timeout(const Duration(seconds: 5));
+        await secondEnd.future.timeout(const Duration(seconds: 5));
+        expect(cu.isConnected, isTrue);
+        expect(
+          events.where((e) => e.slnum != null).map((e) => e.slnum).toList(),
+          ['SN-1', 'SN-2'],
+        );
+      } finally {
+        await sub.cancel();
+        await cu.dispose();
+        await srv1?.close();
+        await srv2?.close();
+      }
+    });
+
+    test('reload tears down existing socket and immediately reconnects', () async {
+      final srv = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      int connectCount = 0;
+      final secondConnect = Completer<void>();
+
+      srv.listen((client) {
+        connectCount++;
+        if (connectCount == 2 && !secondConnect.isCompleted) {
+          secondConnect.complete();
+        }
+        client.listen((chunk) {
+          if (utf8.decode(chunk).contains('\n')) {
+            client.write('SLNUM,SN-R$connectCount\nEND\n');
+          }
+        });
+      });
+
+      final cu = CuConnectionService(
+        cuId: 'CU-01',
+        cuIp: '127.0.0.1',
+        cuPort: srv.port,
+      );
+
+      final firstEnd = Completer<void>();
+      final sub = cu.events.listen((e) {
+        if (e.type == CuEventType.end && !firstEnd.isCompleted) {
+          firstEnd.complete();
+        }
+      });
+
+      try {
+        cu.start();
+        await firstEnd.future.timeout(const Duration(seconds: 3));
+        expect(connectCount, 1);
+
+        await cu.reload();
+        await secondConnect.future.timeout(const Duration(seconds: 3));
+        expect(connectCount, 2);
+        expect(cu.isConnected, isTrue);
+      } finally {
+        await sub.cancel();
+        await cu.dispose();
+        await srv.close();
+      }
+    });
   });
 
   group('AppDatabase concurrent multi-CU writes', () {

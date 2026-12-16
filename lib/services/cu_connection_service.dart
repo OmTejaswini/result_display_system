@@ -4,7 +4,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -58,10 +57,11 @@ class CuConnectionService {
   Timer? _reconnectTimer;
   final List<int> _receiveBytes = <int>[];
   bool _disposed = false;
+  bool _isRunning = false;
   bool _connected = false;
   bool _isConnecting = false;
-  bool _receivedDataInSession = false;
   int _consecutiveFailures = 0;
+  DateTime? _nextRetryAt;
 
   final StreamController<CuEvent> _controller =
       StreamController<CuEvent>.broadcast();
@@ -80,12 +80,30 @@ class CuConnectionService {
   // ── Public API ──────────────────────────────────────────────────────────────
 
   void start() {
-    if (_disposed) return;
+    if (_disposed || _isRunning) return;
     if (cuIp.trim().isEmpty || cuPort <= 0 || cuPort > 65535) {
       debugPrint('[$cuId] Invalid endpoint "$cuIp:$cuPort" - skipping connect.');
       return;
     }
-    _connect();
+    _isRunning = true;
+    _startReconnectionTimer();
+    unawaited(_connect());
+  }
+
+  /// Tears down any existing socket and immediately reconnects + sends TEXT\n.
+  Future<void> reload() async {
+    if (_disposed) return;
+    if (cuIp.trim().isEmpty || cuPort <= 0 || cuPort > 65535) {
+      debugPrint('[$cuId] Invalid endpoint "$cuIp:$cuPort" - skipping reload.');
+      return;
+    }
+    debugPrint('[$cuId] RELOAD — restarting CU connection');
+    _isRunning = true;
+    _consecutiveFailures = 0;
+    _nextRetryAt = null;
+    _teardownSocket(emitDisconnect: _connected);
+    _startReconnectionTimer();
+    await _connect();
   }
 
   /// Sends a TEXT trigger if currently connected.
@@ -104,12 +122,24 @@ class CuConnectionService {
     }
   }
 
+  Future<void> stop() async {
+    _isRunning = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _consecutiveFailures = 0;
+    _nextRetryAt = null;
+    _teardownSocket(emitDisconnect: _connected);
+  }
+
   Future<void> dispose() async {
     _disposed = true;
-    _connected = false;
+    _isRunning = false;
     _isConnecting = false;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _consecutiveFailures = 0;
+    _nextRetryAt = null;
+    _connected = false;
     await _socketSub?.cancel();
     _socketSub = null;
     try {
@@ -123,7 +153,7 @@ class CuConnectionService {
   // ── Connection ──────────────────────────────────────────────────────────────
 
   Future<void> _connect() async {
-    if (_disposed || _connected || _isConnecting) return;
+    if (_disposed || !_isRunning || _connected || _isConnecting) return;
     _isConnecting = true;
     debugPrint('[$cuId] Connecting to $cuIp:$cuPort …');
     try {
@@ -132,15 +162,15 @@ class CuConnectionService {
         cuPort,
         timeout: connectTimeout,
       );
-      if (_disposed) {
+      if (_disposed || !_isRunning) {
         socket.destroy();
         return;
       }
 
       _socket = socket;
       _connected = true;
-      _receivedDataInSession = false;
       _consecutiveFailures = 0;
+      _nextRetryAt = null;
       _receiveBytes.clear();
 
       try {
@@ -180,10 +210,24 @@ class CuConnectionService {
       }
     } catch (e) {
       debugPrint('[$cuId] Connection failed: $e');
-      _consecutiveFailures++;
-      _scheduleReconnect(useBackoff: true);
+      _scheduleBackoffAfterFailure();
     } finally {
       _isConnecting = false;
+    }
+  }
+
+  void _teardownSocket({required bool emitDisconnect}) {
+    final oldSub = _socketSub;
+    _socketSub = null;
+    unawaited(oldSub?.cancel());
+    try {
+      _socket?.destroy();
+    } catch (_) {}
+    _socket = null;
+    _connected = false;
+    _receiveBytes.clear();
+    if (emitDisconnect && !_disposed) {
+      _emit(CuEvent(cuId: cuId, cuIp: cuIp, type: CuEventType.disconnected));
     }
   }
 
@@ -193,54 +237,46 @@ class CuConnectionService {
       return;
     }
     final hadConnected = _connected;
-    final hadData = _receivedDataInSession;
-    _connected = false;
-    _socketSub?.cancel();
-    _socketSub = null;
-    try {
-      _socket?.destroy();
-    } catch (_) {}
-    _socket = null;
-    _receiveBytes.clear();
+    _teardownSocket(emitDisconnect: hadConnected);
+
+    if (!_isRunning) return;
 
     if (hadConnected) {
-      _emit(CuEvent(cuId: cuId, cuIp: cuIp, type: CuEventType.disconnected));
-    }
-
-    if (!hadData) {
-      _consecutiveFailures++;
-    } else {
+      // Just like CameraService._cleanupCamera, clear retry backoff on
+      // disconnect so the periodic timer retries on the next tick.
       _consecutiveFailures = 0;
+      _nextRetryAt = null;
+      debugPrint('[$cuId] Disconnected — will auto-reconnect.');
+    } else {
+      _scheduleBackoffAfterFailure();
     }
-    _scheduleReconnect(useBackoff: !hadData);
   }
 
-  void _scheduleReconnect({bool useBackoff = false}) {
-    if (_disposed) return;
+  void _scheduleBackoffAfterFailure() {
+    if (_disposed || !_isRunning) return;
+    _consecutiveFailures++;
+    final maxSec = reconnectInterval.inSeconds.clamp(2, 10);
+    final expSec = (1 << _consecutiveFailures.clamp(1, 5)).clamp(2, maxSec);
+    _nextRetryAt = DateTime.now().add(Duration(seconds: expSec));
+    debugPrint('[$cuId] Next reconnect attempt in ${expSec}s.');
+  }
+
+  void _startReconnectionTimer() {
     _reconnectTimer?.cancel();
-
-    Duration delay = reconnectInterval;
-    if (useBackoff && reconnectInterval.inSeconds > 2) {
-      final expSeconds = math.min(
-        reconnectInterval.inSeconds,
-        1 << math.min(_consecutiveFailures, 5), // 2, 4, 8, 16, 32s capped
-      );
-      delay = Duration(seconds: math.max(2, expSeconds));
-    }
-
-    _reconnectTimer = Timer(delay, () {
-      if (!_disposed && !_connected && !_isConnecting) {
-        _connect();
-      }
+    final tickSeconds = reconnectInterval.inSeconds.clamp(1, 2);
+    _reconnectTimer = Timer.periodic(Duration(seconds: tickSeconds), (_) {
+      if (_disposed || !_isRunning || _connected || _isConnecting) return;
+      final nextAt = _nextRetryAt;
+      if (nextAt != null && DateTime.now().isBefore(nextAt)) return;
+      debugPrint('[$cuId] Reconnect timer: retrying connection');
+      unawaited(_connect());
     });
-    debugPrint('[$cuId] Reconnect in ${delay.inSeconds}s.');
   }
 
   // ── Data handling ───────────────────────────────────────────────────────────
 
   void _onData(Uint8List bytes) {
     if (bytes.isEmpty) return;
-    _receivedDataInSession = true;
     _receiveBytes.addAll(bytes);
 
     int start = 0;
