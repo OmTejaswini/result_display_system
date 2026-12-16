@@ -52,14 +52,17 @@ class CuConnectionService {
   final Duration connectTimeout;
   final Duration reconnectInterval;
 
+  static const int _maxReceiveBufferBytes = 1024 * 1024;
+
   Socket? _socket;
   StreamSubscription<Uint8List>? _socketSub;
   Timer? _reconnectTimer;
-  final List<int> _receiveBytes = <int>[];
+  List<int> _receiveBytes = <int>[];
   bool _disposed = false;
   bool _isRunning = false;
   bool _connected = false;
   bool _isConnecting = false;
+  int _connectEpoch = 0;
   int _consecutiveFailures = 0;
   DateTime? _nextRetryAt;
 
@@ -99,6 +102,8 @@ class CuConnectionService {
     }
     debugPrint('[$cuId] RELOAD — restarting CU connection');
     _isRunning = true;
+    _isConnecting = false;
+    _connectEpoch++;
     _consecutiveFailures = 0;
     _nextRetryAt = null;
     _teardownSocket(emitDisconnect: _connected);
@@ -124,6 +129,8 @@ class CuConnectionService {
 
   Future<void> stop() async {
     _isRunning = false;
+    _isConnecting = false;
+    _connectEpoch++;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _consecutiveFailures = 0;
@@ -135,6 +142,7 @@ class CuConnectionService {
     _disposed = true;
     _isRunning = false;
     _isConnecting = false;
+    _connectEpoch++;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _consecutiveFailures = 0;
@@ -146,7 +154,7 @@ class CuConnectionService {
       _socket?.destroy();
     } catch (_) {}
     _socket = null;
-    _receiveBytes.clear();
+    _receiveBytes = <int>[];
     await _controller.close();
   }
 
@@ -155,6 +163,7 @@ class CuConnectionService {
   Future<void> _connect() async {
     if (_disposed || !_isRunning || _connected || _isConnecting) return;
     _isConnecting = true;
+    final startEpoch = _connectEpoch;
     debugPrint('[$cuId] Connecting to $cuIp:$cuPort …');
     try {
       final socket = await Socket.connect(
@@ -162,8 +171,11 @@ class CuConnectionService {
         cuPort,
         timeout: connectTimeout,
       );
-      if (_disposed || !_isRunning) {
-        socket.destroy();
+      unawaited(socket.done.catchError((Object _) {}));
+      if (_disposed || !_isRunning || _connectEpoch != startEpoch) {
+        try {
+          socket.destroy();
+        } catch (_) {}
         return;
       }
 
@@ -210,9 +222,13 @@ class CuConnectionService {
       }
     } catch (e) {
       debugPrint('[$cuId] Connection failed: $e');
-      _scheduleBackoffAfterFailure();
+      if (_connectEpoch == startEpoch) {
+        _scheduleBackoffAfterFailure();
+      }
     } finally {
-      _isConnecting = false;
+      if (_connectEpoch == startEpoch) {
+        _isConnecting = false;
+      }
     }
   }
 
@@ -277,6 +293,11 @@ class CuConnectionService {
 
   void _onData(Uint8List bytes) {
     if (bytes.isEmpty) return;
+    if (_receiveBytes.length + bytes.length > _maxReceiveBufferBytes) {
+      debugPrint('[$cuId] Receive buffer overflow - resetting');
+      _receiveBytes = <int>[];
+      if (bytes.length > _maxReceiveBufferBytes) return;
+    }
     _receiveBytes.addAll(bytes);
 
     int start = 0;
@@ -292,7 +313,11 @@ class CuConnectionService {
     }
 
     if (start > 0) {
-      _receiveBytes.removeRange(0, start);
+      if (start >= _receiveBytes.length) {
+        _receiveBytes = <int>[];
+      } else {
+        _receiveBytes.removeRange(0, start);
+      }
     }
   }
 

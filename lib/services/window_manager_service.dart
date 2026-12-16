@@ -19,18 +19,26 @@ class WindowManagerService {
   /// Opens the live 4-CU camera window, or focuses it if already open.
   Future<int> openCameraWindow({BuildContext? parentContext}) async {
     if (isCameraWindowOpen) {
-      final win = MultiWindow.fromId(_cameraWindowId!);
-      if (await win.isMinimized()) {
-        await win.restore();
+      try {
+        final win = MultiWindow.fromId(_cameraWindowId!);
+        if (await win.isMinimized()) {
+          await win.restore();
+        }
+        await win.show();
+        await win.focus();
+        return _cameraWindowId!;
+      } catch (e) {
+        debugPrint('[WindowManagerService] Re-focus camera window failed: $e');
+        _cameraWindowId = null;
       }
-      await win.show();
-      await win.focus();
-      return _cameraWindowId!;
     }
+
+    final resolvedParentContext =
+        (parentContext != null && parentContext.mounted) ? parentContext : null;
 
     final windowId = await openWindow(
       (context, id) => const CameraWindow(),
-      parentContext: parentContext,
+      parentContext: resolvedParentContext,
       options: const WindowOptions(
         title: 'Live Camera Feed - 4 CUs',
         size: Size(1024, 720),
@@ -46,7 +54,11 @@ class WindowManagerService {
   /// Closes the camera window if it is currently open.
   Future<void> closeCameraWindow() async {
     if (isCameraWindowOpen) {
-      await MultiWindow.fromId(_cameraWindowId!).closeWindow();
+      try {
+        await MultiWindow.fromId(_cameraWindowId!).closeWindow();
+      } catch (e) {
+        debugPrint('[WindowManagerService] Close camera window failed: $e');
+      }
     }
     _cameraWindowId = null;
   }

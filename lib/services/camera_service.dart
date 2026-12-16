@@ -43,6 +43,7 @@ class CameraService {
 
   /// Active sockets keyed by camera key (IP, or IP:port if IPs repeat).
   final Map<String, Socket> _connectedSockets = {};
+  final Map<String, StreamSubscription<Uint8List>> _socketSubs = {};
 
   /// Per-camera image reassembly buffers.
   final Map<String, _FrameBuffer> _imageBuffers = {};
@@ -55,9 +56,12 @@ class CameraService {
 
   /// Guards against duplicate simultaneous connection attempts for the same key.
   final Set<String> _connectingKeys = {};
+  final Map<String, int> _cameraGenerations = {};
+  int _sessionGeneration = 0;
 
   /// Auto-reconnection timer.
   Timer? _reconnectTimer;
+  bool _isReconnectTickRunning = false;
   final Map<String, int> _reconnectAttempts = {};
   final Map<String, DateTime> _nextRetryAt = {};
 
@@ -129,8 +133,12 @@ class CameraService {
     if (endpoint == null) return;
     debugPrint('[CameraService] RELOAD single: $cameraKey');
 
+    _cameraGenerations[cameraKey] = (_cameraGenerations[cameraKey] ?? 0) + 1;
+    unawaited(_socketSubs.remove(cameraKey)?.cancel());
     final old = _connectedSockets.remove(cameraKey);
-    old?.destroy();
+    try {
+      old?.destroy();
+    } catch (_) {}
     _imageBuffers.remove(cameraKey);
     _connectingKeys.remove(cameraKey);
 
@@ -151,6 +159,13 @@ class CameraService {
 
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _sessionGeneration++;
+
+    final oldSubs = Map<String, StreamSubscription<Uint8List>>.from(_socketSubs);
+    _socketSubs.clear();
+    for (final sub in oldSubs.values) {
+      unawaited(sub.cancel());
+    }
 
     final oldSockets = Map<String, Socket>.from(_connectedSockets);
     _connectedSockets.clear();
@@ -158,7 +173,9 @@ class CameraService {
     _connectingKeys.clear();
 
     for (final socket in oldSockets.values) {
-      socket.destroy();
+      try {
+        socket.destroy();
+      } catch (_) {}
     }
 
     if (!_connectionController.isClosed) {
@@ -190,6 +207,9 @@ class CameraService {
     if (_connectingKeys.contains(cameraKey)) return;
     _connectingKeys.add(cameraKey);
 
+    final startSession = _sessionGeneration;
+    final startCamGen = _cameraGenerations[cameraKey] ?? 0;
+
     try {
       debugPrint(
         '[CameraService] Connecting -> ${endpoint.ip}:${endpoint.port} ($cameraKey)',
@@ -201,10 +221,18 @@ class CameraService {
         timeout: CameraConfig.connectTimeout,
       );
 
+      // Guard IOSink.done immediately so abrupt peer resets never emit
+      // unhandled asynchronous SocketExceptions into the root zone.
+      unawaited(socket.done.catchError((Object _) {}));
+
       debugPrint('[CameraService] CONNECTED -> $cameraKey');
 
-      if (!_isRunning) {
-        socket.destroy();
+      if (!_isRunning ||
+          _sessionGeneration != startSession ||
+          (_cameraGenerations[cameraKey] ?? 0) != startCamGen) {
+        try {
+          socket.destroy();
+        } catch (_) {}
         return;
       }
 
@@ -226,10 +254,7 @@ class CameraService {
         socket.setOption(SocketOption.tcpNoDelay, true);
       } catch (_) {}
 
-      socket.write('IMAGE\n');
-      debugPrint('[CameraService] IMAGE request sent -> $cameraKey');
-
-      socket.listen(
+      final sub = socket.listen(
         (data) => _handleImageData(cameraKey, data),
         onError: (error) {
           if (identical(_connectedSockets[cameraKey], socket)) {
@@ -245,6 +270,25 @@ class CameraService {
         },
         cancelOnError: false,
       );
+      _socketSubs[cameraKey] = sub;
+
+      try {
+        socket.write('IMAGE\n');
+        unawaited(
+          socket.flush().catchError((Object e) {
+            if (identical(_connectedSockets[cameraKey], socket)) {
+              debugPrint('[CameraService] IMAGE flush error [$cameraKey]: $e');
+              _cleanupCamera(cameraKey);
+            }
+          }),
+        );
+        debugPrint('[CameraService] IMAGE request sent -> $cameraKey');
+      } catch (e) {
+        debugPrint('[CameraService] IMAGE write error [$cameraKey]: $e');
+        if (identical(_connectedSockets[cameraKey], socket)) {
+          _cleanupCamera(cameraKey);
+        }
+      }
     } catch (e) {
       debugPrint('[CameraService] Connect failed [$cameraKey]: $e');
       final attempts = (_reconnectAttempts[cameraKey] ?? 0) + 1;
@@ -253,7 +297,10 @@ class CameraService {
       final expSec = (1 << attempts.clamp(1, 5)).clamp(2, maxSec);
       _nextRetryAt[cameraKey] = DateTime.now().add(Duration(seconds: expSec));
     } finally {
-      _connectingKeys.remove(cameraKey);
+      if (_sessionGeneration == startSession &&
+          (_cameraGenerations[cameraKey] ?? 0) == startCamGen) {
+        _connectingKeys.remove(cameraKey);
+      }
     }
   }
 
@@ -263,25 +310,32 @@ class CameraService {
     _reconnectTimer?.cancel();
     final tickSeconds = CameraConfig.reconnectInterval.inSeconds.clamp(1, 3);
     _reconnectTimer = Timer.periodic(Duration(seconds: tickSeconds), (_) async {
-      if (!_isRunning) return;
+      if (!_isRunning || _isReconnectTickRunning) return;
+      _isReconnectTickRunning = true;
 
-      final now = DateTime.now();
-      final offline = getEndpoints()
-          .where((ep) {
-            if (_connectedSockets.containsKey(ep.key) ||
-                _connectingKeys.contains(ep.key)) {
-              return false;
-            }
-            final nextAt = _nextRetryAt[ep.key];
-            return nextAt == null || !now.isBefore(nextAt);
-          })
-          .toList();
+      try {
+        final now = DateTime.now();
+        final offline = getEndpoints()
+            .where((ep) {
+              if (_connectedSockets.containsKey(ep.key) ||
+                  _connectingKeys.contains(ep.key)) {
+                return false;
+              }
+              final nextAt = _nextRetryAt[ep.key];
+              return nextAt == null || !now.isBefore(nextAt);
+            })
+            .toList();
 
-      if (offline.isEmpty) return;
-      debugPrint(
-        '[CameraService] Reconnect timer: retrying ${offline.length} offline camera(s)',
-      );
-      await Future.wait(offline.map(_connectToSingleCamera));
+        if (offline.isEmpty) return;
+        debugPrint(
+          '[CameraService] Reconnect timer: retrying ${offline.length} offline camera(s)',
+        );
+        await Future.wait(offline.map(_connectToSingleCamera));
+      } catch (e) {
+        debugPrint('[CameraService] Reconnect timer error: $e');
+      } finally {
+        _isReconnectTickRunning = false;
+      }
     });
   }
 
@@ -291,8 +345,10 @@ class CameraService {
   /// stream controllers open so reopened views can re-attach safely.
   Future<void> stopConnections() async {
     _isRunning = false;
+    _sessionGeneration++;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _isReconnectTickRunning = false;
     _connectingKeys.clear();
     _reconnectAttempts.clear();
     _nextRetryAt.clear();
@@ -332,7 +388,7 @@ class CameraService {
 
   // ── Internal — 4-byte big-endian framed image parsing ─────────────────────
 
-  static const int _maxFrameBytes = 15 * 1024 * 1024;
+  static const int _maxFrameBytes = 10 * 1024 * 1024;
   static const int _maxFramesPerChunk = 120;
 
   @visibleForTesting
@@ -424,6 +480,11 @@ class CameraService {
       framesParsed++;
     }
 
+    if (framesParsed >= _maxFramesPerChunk &&
+        buffer.length > 4 * 1024 * 1024) {
+      buffer.clear();
+    }
+
     if (latestPayloadSlice != null) {
       final latestValidFrame = Uint8List.fromList(
         Uint8List.sublistView(latestPayloadSlice, latestStart, latestEnd),
@@ -511,7 +572,11 @@ class CameraService {
   // ── Internal — cleanup ────────────────────────────────────────────────────
 
   void _cleanupCamera(String cameraKey) {
-    _connectedSockets.remove(cameraKey);
+    unawaited(_socketSubs.remove(cameraKey)?.cancel());
+    final socket = _connectedSockets.remove(cameraKey);
+    try {
+      socket?.destroy();
+    } catch (_) {}
     _imageBuffers.remove(cameraKey);
     if (!_connectionController.isClosed) {
       _connectionController.add(List.unmodifiable(_connectedSockets.keys));
@@ -520,11 +585,18 @@ class CameraService {
   }
 
   void _disconnectAll() {
+    final subs = List<StreamSubscription<Uint8List>>.from(_socketSubs.values);
+    _socketSubs.clear();
+    for (final sub in subs) {
+      unawaited(sub.cancel());
+    }
     final sockets = List<Socket>.from(_connectedSockets.values);
     _connectedSockets.clear();
     _imageBuffers.clear();
     for (final socket in sockets) {
-      socket.destroy();
+      try {
+        socket.destroy();
+      } catch (_) {}
     }
   }
 }
@@ -533,8 +605,8 @@ class CameraService {
 /// copies across incoming socket chunks.
 class _FrameBuffer {
   static const int _initialCapacity = 64 * 1024;
-  static const int _maxCapacity = 20 * 1024 * 1024;
-  static const int _shrinkThreshold = 2 * 1024 * 1024;
+  static const int _maxCapacity = 12 * 1024 * 1024;
+  static const int _shrinkThreshold = 512 * 1024;
 
   Uint8List _buf = Uint8List(_initialCapacity);
   int _read = 0;

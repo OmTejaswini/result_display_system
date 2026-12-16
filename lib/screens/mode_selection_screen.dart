@@ -28,9 +28,13 @@ class _ModeSelectionScreenState extends State<ModeSelectionScreen> {
     setState(() => _isStarting = true);
 
     try {
-      await WindowManagerService.instance.openCameraWindow(
-        parentContext: context,
-      );
+      try {
+        await WindowManagerService.instance.openCameraWindow(
+          parentContext: context,
+        );
+      } catch (e) {
+        debugPrint('[ModeSelectionScreen] Failed to open camera window: $e');
+      }
       if (!mounted) return;
 
       await Navigator.push(

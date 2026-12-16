@@ -131,7 +131,7 @@ class _CountingScreenState extends State<CountingScreen> {
       _autoScrollDirectionDown = true;
     }
 
-    _autoScrollTimer = Timer.periodic(const Duration(milliseconds: 20), (_) {
+    _autoScrollTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
       _onAutoScrollTick();
     });
     setState(() {});
@@ -149,6 +149,11 @@ class _CountingScreenState extends State<CountingScreen> {
   }
 
   void _onAutoScrollTick() {
+    if (!mounted) {
+      _autoScrollTimer?.cancel();
+      _autoScrollTimer = null;
+      return;
+    }
     if (!_isAutoScrollEnabled) return;
     if (_isUserInteractingWithScroll) return;
 
@@ -170,7 +175,7 @@ class _CountingScreenState extends State<CountingScreen> {
 
     // Steady, comfortable reading pace (~28 pixels/second)
     const double speedPixelsPerSecond = 28.0;
-    const double tickSeconds = 0.020;
+    const double tickSeconds = 0.033;
     const double delta = speedPixelsPerSecond * tickSeconds;
 
     final currentOffset = controller.offset;
@@ -524,7 +529,11 @@ class _CountingScreenState extends State<CountingScreen> {
           }
           // Only display from CANDIDATES onwards (skip POLLRESULT, PST, PET, SLNUM, etc.)
           if (event.candidateCount != null || event.totalPolled != null) {
-            _cuPreDataLines[cuIndex].add(event.raw);
+            final preLines = _cuPreDataLines[cuIndex];
+            if (preLines.length >= 50) {
+              preLines.removeAt(0);
+            }
+            preLines.add(event.raw);
           }
         });
         if (polledToPersist != null && polledCuId != null) {
@@ -548,7 +557,11 @@ class _CountingScreenState extends State<CountingScreen> {
         if (mounted) {
           setState(() {
             // Keep displaying last candidate, just note completion via livelines
-            _cuLiveLines[cuIndex].add('END');
+            final liveLines = _cuLiveLines[cuIndex];
+            if (liveLines.length >= 50) {
+              liveLines.removeAt(0);
+            }
+            liveLines.add('END');
           });
         }
         break;
