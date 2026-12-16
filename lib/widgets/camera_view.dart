@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -125,54 +126,6 @@ class _CameraViewState extends State<CameraView> {
     }
   }
 
-  Future<void> _handleNextRound() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text(
-          'Next Round',
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w700,
-            color: _textPrimary,
-          ),
-        ),
-        content: const Text(
-          'Start the next round? All 4 camera connections will be reset and '
-          'fresh streams will be requested simultaneously.',
-          style: TextStyle(fontSize: 13, color: _textSecondary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: _primary),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Next Round', style: TextStyle(color: _white)),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed != true) return;
-
-    setState(() {
-      for (final ep in _endpoints) {
-        _reloadVersions[ep.key] = (_reloadVersions[ep.key] ?? 0) + 1;
-        _connectionStatus[ep.key] = false;
-      }
-    });
-
-    try {
-      await widget.cameraService.reloadAllCameras();
-    } catch (e) {
-      debugPrint('[CameraView] Reload all cameras error: $e');
-    }
-  }
-
   @override
   void dispose() {
     _connectionSubscription?.cancel();
@@ -194,66 +147,130 @@ class _CameraViewState extends State<CameraView> {
     );
   }
 
+  double _fs(double base, double scale, {double min = 8.0, double max = 96.0}) {
+    return (base * scale).clamp(min, max).toDouble();
+  }
+
   Widget _buildTopBar() {
     final connectedCount = _connectionStatus.values.where((v) => v).length;
+    final screenSize = MediaQuery.sizeOf(context);
+    final scale = math
+        .min(screenSize.width / 1440.0, screenSize.height / 900.0)
+        .clamp(0.65, 2.5);
+    final gap = (14 * scale).clamp(8.0, 24.0);
+    final dividerHeight = (36 * scale).clamp(24.0, 64.0);
+
+    Widget verticalDivider() => Container(
+      width: 1,
+      height: dividerHeight,
+      color: _white.withOpacity(0.22),
+    );
 
     return Container(
       color: _primary,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        children: [
-          const Icon(Icons.videocam_rounded, color: _white, size: 18),
-          const SizedBox(width: 8),
-          const Flexible(
-            child: Text(
-              'Live Camera Monitoring (4 CUs)',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: _white,
-                letterSpacing: 0.3,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          return FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.center,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: constraints.maxWidth),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Image.asset(
+                        'assets/images/eci_logo.png',
+                        height: (46 * scale).clamp(28.0, 84.0),
+                        fit: BoxFit.contain,
+                      ),
+                      SizedBox(width: (10 * scale).clamp(6.0, 18.0)),
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Election Commission of India',
+                            style: TextStyle(
+                              fontSize: _fs(20, scale, min: 13, max: 38),
+                              fontWeight: FontWeight.w800,
+                              color: _white,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Result Display System',
+                            style: TextStyle(
+                              fontSize: _fs(13, scale, min: 9.5, max: 24),
+                              fontWeight: FontWeight.w500,
+                              color: _white.withOpacity(0.8),
+                              letterSpacing: 0.2,
+                            ),
+                          ),
+                        ],
+                      ),
+                      SizedBox(width: gap),
+                      verticalDivider(),
+                      SizedBox(width: gap),
+                      const Icon(Icons.videocam_rounded, color: _white, size: 18),
+                      const SizedBox(width: 8),
+                      const Text(
+                        'Live Camera Monitoring (4 CUs)',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: _white,
+                          letterSpacing: 0.3,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(width: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _primaryLight,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '$connectedCount / ${_endpoints.length} connected',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: _white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  SizedBox(width: gap),
+                  SizedBox(
+                    width: (58 * scale).clamp(36.0, 104.0),
+                    height: (36 * scale).clamp(24.0, 64.0),
+                    child: OverflowBox(
+                      maxWidth: (72 * scale).clamp(45.0, 128.0),
+                      maxHeight: (72 * scale).clamp(45.0, 128.0),
+                      child: Image.asset(
+                        'assets/images/bel_logo.png',
+                        width: (72 * scale).clamp(45.0, 128.0),
+                        height: (72 * scale).clamp(45.0, 128.0),
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              overflow: TextOverflow.ellipsis,
             ),
-          ),
-          const SizedBox(width: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: _primaryLight,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Text(
-              '$connectedCount / ${_endpoints.length} connected',
-              style: const TextStyle(
-                fontSize: 11,
-                color: _white,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          const Spacer(),
-          ElevatedButton.icon(
-            onPressed: _handleNextRound,
-            icon: const Icon(Icons.skip_next_rounded, size: 16, color: _white),
-            label: const Text(
-              'Next Round',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: _white,
-              ),
-            ),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: _primaryLight,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-              ),
-              elevation: 0,
-            ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
