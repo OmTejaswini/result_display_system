@@ -54,6 +54,14 @@ class CuConnectionService {
 
   static const int _maxReceiveBufferBytes = 1024 * 1024;
 
+  // A CU that loses power never closes its socket. The Pi sends an empty line
+  // every 2s as a heartbeat; once we have seen one, this much silence means
+  // the CU is gone. CUs that never send a heartbeat are not affected.
+  static const Duration _heartbeatTimeout = Duration(seconds: 8);
+  bool _heartbeatSeen = false;
+  bool _announced = false; // 'connected' event emitted for the current socket
+  DateTime _lastRxAt = DateTime.now();
+
   Socket? _socket;
   StreamSubscription<Uint8List>? _socketSub;
   Timer? _reconnectTimer;
@@ -181,6 +189,8 @@ class CuConnectionService {
 
       _socket = socket;
       _connected = true;
+      _announced = false;
+      _lastRxAt = DateTime.now();
       _consecutiveFailures = 0;
       _nextRetryAt = null;
       _receiveBytes.clear();
@@ -204,7 +214,9 @@ class CuConnectionService {
         cancelOnError: false,
       );
 
-      _emit(CuEvent(cuId: cuId, cuIp: cuIp, type: CuEventType.connected));
+      // A CU known to send heartbeats is shown as connected only once it
+      // actually sends something.
+      if (!_heartbeatSeen) _announceConnected();
 
       // Send TEXT trigger so the CU starts sending data.
       try {
@@ -232,7 +244,13 @@ class CuConnectionService {
     }
   }
 
+  void _announceConnected() {
+    _announced = true;
+    _emit(CuEvent(cuId: cuId, cuIp: cuIp, type: CuEventType.connected));
+  }
+
   void _teardownSocket({required bool emitDisconnect}) {
+    _announced = false;
     final oldSub = _socketSub;
     _socketSub = null;
     unawaited(oldSub?.cancel());
@@ -253,11 +271,12 @@ class CuConnectionService {
       return;
     }
     final hadConnected = _connected;
+    final wasAnnounced = _announced;
     _teardownSocket(emitDisconnect: hadConnected);
 
     if (!_isRunning) return;
 
-    if (hadConnected) {
+    if (hadConnected && wasAnnounced) {
       // Just like CameraService._cleanupCamera, clear retry backoff on
       // disconnect so the periodic timer retries on the next tick.
       _consecutiveFailures = 0;
@@ -281,6 +300,13 @@ class CuConnectionService {
     _reconnectTimer?.cancel();
     final tickSeconds = reconnectInterval.inSeconds.clamp(1, 2);
     _reconnectTimer = Timer.periodic(Duration(seconds: tickSeconds), (_) {
+      if (_connected &&
+          _heartbeatSeen &&
+          DateTime.now().difference(_lastRxAt) > _heartbeatTimeout) {
+        debugPrint('[$cuId] No heartbeat for ${_heartbeatTimeout.inSeconds}s — CU is gone.');
+        _onDisconnect(_socket);
+        return;
+      }
       if (_disposed || !_isRunning || _connected || _isConnecting) return;
       final nextAt = _nextRetryAt;
       if (nextAt != null && DateTime.now().isBefore(nextAt)) return;
@@ -293,6 +319,8 @@ class CuConnectionService {
 
   void _onData(Uint8List bytes) {
     if (bytes.isEmpty) return;
+    _lastRxAt = DateTime.now();
+    if (!_announced) _announceConnected();
     if (_receiveBytes.length + bytes.length > _maxReceiveBufferBytes) {
       debugPrint('[$cuId] Receive buffer overflow - resetting');
       _receiveBytes = <int>[];
@@ -308,6 +336,8 @@ class CuConnectionService {
         final line = utf8.decode(lineBytes, allowMalformed: true).trim();
         if (line.isNotEmpty) {
           _parseLine(line);
+        } else {
+          _heartbeatSeen = true;
         }
       }
     }
