@@ -122,3 +122,4 @@ app.*.symbols
 
 # Keep the exact dependency versions that were tested.
 !pubspec.lock
+display_app/pubspec.lock

@@ -7,6 +7,7 @@ import '../app_config.dart';
 import '../database/database.dart';
 import '../services/cu_connection_service.dart';
 import '../services/constituency_service.dart';
+import '../services/form20_pdf_service.dart';
 import 'package:intl/intl.dart';
 import 'package:csv/csv.dart';
 import 'package:excel/excel.dart' hide Border;
@@ -895,6 +896,19 @@ class _CountingScreenState extends State<CountingScreen> {
                   _exportToPdf();
                 },
               ),
+              const SizedBox(height: 12),
+              // Option 3: Form 20 – Final Result Sheet (PDF)
+              _buildExportOptionCard(
+                icon: Icons.description_rounded,
+                iconColor: const Color(0xFF1A1A42),
+                bgColor: _headerLight,
+                title: 'Form 20 – Final Result Sheet (PDF)',
+                subtitle: 'Official Form 20 (Part I) CU-wise result sheet',
+                onTap: () {
+                  Navigator.pop(context);
+                  _exportForm20Pdf();
+                },
+              ),
               const SizedBox(height: 18),
               SizedBox(
                 width: double.infinity,
@@ -1517,6 +1531,54 @@ class _CountingScreenState extends State<CountingScreen> {
           iconBgColor: _error.withOpacity(0.15),
           title: 'Export Failed',
           description: 'An error occurred while exporting the PDF document.',
+          errorDetails: '$e',
+        );
+      }
+    }
+  }
+
+  Future<void> _exportForm20Pdf() async {
+    try {
+      final reportData = await Form20PdfService.fetchReportData(
+        database: _database,
+        inMemoryCuResults: _cuResultsByCuId,
+        inMemoryCuTotalPolled: _allCuTotalPolled,
+      );
+
+      if (reportData.rows.isEmpty) {
+        if (mounted) {
+          _showExportDialog(
+            icon: Icons.warning_amber_rounded,
+            iconColor: const Color(0xFFD97706),
+            iconBgColor: const Color(0xFFFEF3C7),
+            title: 'No Data Available',
+            description:
+                'There is no Control Unit voting data available to generate Form 20.',
+          );
+        }
+        return;
+      }
+
+      final pdfBytes = await Form20PdfService.generatePdf(reportData);
+      final pdfFilePath = await Form20PdfService.savePdfToDownloads(pdfBytes);
+
+      if (mounted) {
+        _showExportSuccessDialog(
+          pdfFilePath,
+          reportData.rows.length,
+          formatName: 'Form 20 – Final Result Sheet (PDF)',
+        );
+      }
+    } catch (e) {
+      debugPrint('Export Form 20 PDF error: $e');
+      if (mounted) {
+        _showExportDialog(
+          icon: Icons.error_rounded,
+          iconColor: _error,
+          iconBgColor: _error.withValues(alpha: 0.15),
+          title: 'Export Failed',
+          description:
+              'An error occurred while exporting Form 20 – Final Result Sheet.',
           errorDetails: '$e',
         );
       }
