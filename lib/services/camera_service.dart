@@ -65,6 +65,11 @@ class CameraService {
   final Map<String, int> _reconnectAttempts = {};
   final Map<String, DateTime> _nextRetryAt = {};
 
+  /// When bytes last arrived per camera. A connected camera that stays silent is dropped and
+  /// retried, the way a Pi that lost power or its cable would otherwise look connected forever.
+  final Map<String, DateTime> _lastRxAt = {};
+  static const Duration _stallTimeout = Duration(seconds: 15);
+
   bool _isRunning = false;
 
   // ── Stream controllers ────────────────────────────────────────────────────
@@ -237,6 +242,7 @@ class CameraService {
       }
 
       _connectedSockets[cameraKey] = socket;
+      _lastRxAt[cameraKey] = DateTime.now();
       _imageBuffers[cameraKey] = _FrameBuffer();
       _reconnectAttempts.remove(cameraKey);
       _nextRetryAt.remove(cameraKey);
@@ -315,6 +321,15 @@ class CameraService {
 
       try {
         final now = DateTime.now();
+        for (final key in _connectedSockets.keys.toList()) {
+          final last = _lastRxAt[key];
+          if (last != null && now.difference(last) > _stallTimeout) {
+            debugPrint(
+              '[CameraService] No data from $key for ${_stallTimeout.inSeconds}s - dropping it to reconnect.',
+            );
+            _cleanupCamera(key);
+          }
+        }
         final offline = getEndpoints()
             .where((ep) {
               if (_connectedSockets.containsKey(ep.key) ||
@@ -404,6 +419,7 @@ class CameraService {
   void _handleImageData(String cameraKey, Uint8List data) {
     final buffer = _imageBuffers[cameraKey];
     if (buffer == null) return;
+    _lastRxAt[cameraKey] = DateTime.now();
 
     if (!buffer.append(data)) {
       debugPrint('[CameraService] Buffer overflow for $cameraKey - resetting');

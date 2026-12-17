@@ -66,6 +66,7 @@ class CuConnectionService {
   StreamSubscription<Uint8List>? _socketSub;
   Timer? _reconnectTimer;
   List<int> _receiveBytes = <int>[];
+  int _scanFrom = 0; // bytes before this index are already known to hold no newline
   bool _disposed = false;
   bool _isRunning = false;
   bool _connected = false;
@@ -194,6 +195,7 @@ class CuConnectionService {
       _consecutiveFailures = 0;
       _nextRetryAt = null;
       _receiveBytes.clear();
+      _scanFrom = 0;
 
       try {
         socket.setOption(SocketOption.tcpNoDelay, true);
@@ -260,6 +262,7 @@ class CuConnectionService {
     _socket = null;
     _connected = false;
     _receiveBytes.clear();
+      _scanFrom = 0;
     if (emitDisconnect && !_disposed) {
       _emit(CuEvent(cuId: cuId, cuIp: cuIp, type: CuEventType.disconnected));
     }
@@ -324,12 +327,13 @@ class CuConnectionService {
     if (_receiveBytes.length + bytes.length > _maxReceiveBufferBytes) {
       debugPrint('[$cuId] Receive buffer overflow - resetting');
       _receiveBytes = <int>[];
+      _scanFrom = 0;
       if (bytes.length > _maxReceiveBufferBytes) return;
     }
     _receiveBytes.addAll(bytes);
 
     int start = 0;
-    for (int i = 0; i < _receiveBytes.length; i++) {
+    for (int i = _scanFrom; i < _receiveBytes.length; i++) {
       if (_receiveBytes[i] == 0x0A) {
         final lineBytes = _receiveBytes.sublist(start, i);
         start = i + 1;
@@ -349,6 +353,7 @@ class CuConnectionService {
         _receiveBytes.removeRange(0, start);
       }
     }
+    _scanFrom = _receiveBytes.length;
   }
 
   void _parseLine(String line) {

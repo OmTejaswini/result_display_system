@@ -58,6 +58,11 @@ class _CountingScreenState extends State<CountingScreen> {
     Future<void>.value(),
   );
 
+  // Newest waiting result per candidate, per CU. If several arrive while earlier ones are still
+  // being saved (a stalled network releasing a burst), only the newest needs processing.
+  final List<Map<String, CuEvent>> _newestCandidateEvent =
+      List<Map<String, CuEvent>>.generate(4, (_) => <String, CuEvent>{});
+
   String _getCuIdentifier(int cuIndex) {
     final slnum = _cuSlnum[cuIndex];
     if (slnum != null && slnum.trim().isNotEmpty) {
@@ -458,8 +463,14 @@ class _CountingScreenState extends State<CountingScreen> {
   }
 
   void _enqueueCuEvent(int cuIndex, CuEvent event) {
+    final candKey = event.type == CuEventType.candidate ? event.candKey : null;
+    if (candKey != null) _newestCandidateEvent[cuIndex][candKey] = event;
     _cuEventQueues[cuIndex] = _cuEventQueues[cuIndex].then((_) async {
       if (!mounted) return;
+      if (candKey != null &&
+          !identical(_newestCandidateEvent[cuIndex][candKey], event)) {
+        return; // a newer value for this candidate is already waiting
+      }
       try {
         await _handleCuEvent(cuIndex, event);
       } catch (e, st) {

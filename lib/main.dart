@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show pid;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:multiwindow_view/multiwindow_view.dart';
@@ -10,6 +11,17 @@ Future<void> main() async {
   runZonedGuarded(
     () async {
       WidgetsFlutterBinding.ensureInitialized();
+
+      // Everything the app prints is also kept in app_stability.log (except the per-line OCR
+      // data), so that after an unexplained close the last lines say what it was doing.
+      StabilityLogger.rawPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        StabilityLogger.rawPrint!(message, wrapWidth: wrapWidth);
+        if (message != null && !message.contains('RX:')) {
+          StabilityLogger.note(message);
+        }
+      };
+      StabilityLogger.note('===== session start (process $pid) =====');
 
       // Bound Flutter's decoded image cache to keep RAM low on low-end devices.
       PaintingBinding.instance.imageCache.maximumSize = 200;

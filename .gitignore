@@ -119,3 +119,6 @@ app.*.symbols
 !/dev/ci/**/Gemfile.lock
 *.dat
 /VVPAT_Slips
+
+# Keep the exact dependency versions that were tested.
+!pubspec.lock

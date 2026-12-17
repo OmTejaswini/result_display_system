@@ -1,8 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:multiwindow_view/multiwindow_view.dart';
 import '../windows/camera_window.dart';
+import 'camera_service.dart';
 
 /// Manages secondary OS windows for the multi-window application.
+///
+/// The camera window is created once and then hidden / shown. Destroying and recreating a native
+/// window every time counting starts or stops is what made the app close on its own: the render
+/// thread can still be drawing into the window's surface at the moment it is destroyed.
 class WindowManagerService {
   WindowManagerService._internal();
 
@@ -12,12 +19,27 @@ class WindowManagerService {
 
   int? _cameraWindowId;
 
+  /// Open and close requests run strictly one after another, so rapid taps cannot interleave.
+  Future<void> _queue = Future<void>.value();
+
+  Future<T> _serial<T>(Future<T> Function() action) {
+    final result = _queue.then((_) => action());
+    _queue = result.then((_) {}, onError: (Object _) {});
+    return result;
+  }
+
   bool get isCameraWindowOpen =>
       _cameraWindowId != null &&
       MultiWindow.allWindowViewIds.contains(_cameraWindowId);
 
-  /// Opens the live 4-CU camera window, or focuses it if already open.
-  Future<int> openCameraWindow({BuildContext? parentContext}) async {
+  /// Shows the live 4-CU camera window, creating it the first time.
+  Future<int> openCameraWindow({BuildContext? parentContext}) =>
+      _serial(() => _open(parentContext));
+
+  /// Hides the camera window and stops its camera connections. The window itself stays alive.
+  Future<void> closeCameraWindow() => _serial(_close);
+
+  Future<int> _open(BuildContext? parentContext) async {
     if (isCameraWindowOpen) {
       try {
         final win = MultiWindow.fromId(_cameraWindowId!);
@@ -26,9 +48,11 @@ class WindowManagerService {
         }
         await win.show();
         await win.focus();
+        debugPrint('[Window] camera window shown (id $_cameraWindowId)');
+        unawaited(CameraService.instance.connectToAllCameras());
         return _cameraWindowId!;
       } catch (e) {
-        debugPrint('[WindowManagerService] Re-focus camera window failed: $e');
+        debugPrint('[Window] re-showing camera window failed: $e');
         _cameraWindowId = null;
       }
     }
@@ -48,18 +72,29 @@ class WindowManagerService {
     );
 
     _cameraWindowId = windowId;
+    debugPrint('[Window] camera window created (id $windowId)');
     return windowId;
   }
 
-  /// Closes the camera window if it is currently open.
-  Future<void> closeCameraWindow() async {
-    if (isCameraWindowOpen) {
-      try {
-        await MultiWindow.fromId(_cameraWindowId!).closeWindow();
-      } catch (e) {
-        debugPrint('[WindowManagerService] Close camera window failed: $e');
-      }
+  Future<void> _close() async {
+    if (!isCameraWindowOpen) {
+      _cameraWindowId = null;
+      return;
     }
-    _cameraWindowId = null;
+    final id = _cameraWindowId!;
+    try {
+      // No camera traffic while the window is out of sight.
+      await CameraService.instance.stopConnections();
+      await MultiWindow.fromId(id).hide();
+      debugPrint('[Window] camera window hidden (id $id)');
+    } catch (e) {
+      debugPrint('[Window] hiding camera window failed ($e) - closing it instead');
+      try {
+        await MultiWindow.fromId(id).closeWindow();
+      } catch (e2) {
+        debugPrint('[Window] closing camera window failed: $e2');
+      }
+      _cameraWindowId = null;
+    }
   }
 }

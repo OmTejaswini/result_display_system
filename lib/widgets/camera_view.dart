@@ -641,17 +641,24 @@ class _CameraCardState extends State<_CameraCard> {
     }
     _disposalTimers.clear();
     _frameSub?.cancel();
-    try {
-      _imageNotifier.value?.dispose();
-    } catch (_) {}
+    // The raster thread may still be drawing a frame that shows these pictures, so they are
+    // released a moment later instead of immediately.
+    final lateImages = <ui.Image>[
+      if (_imageNotifier.value != null) _imageNotifier.value!,
+      ..._pendingDisposals,
+    ];
     _imageNotifier.value = null;
     _imageNotifier.dispose();
-    for (final img in _pendingDisposals) {
-      try {
-        img.dispose();
-      } catch (_) {}
-    }
     _pendingDisposals.clear();
+    if (lateImages.isNotEmpty) {
+      Timer(const Duration(seconds: 1), () {
+        for (final img in lateImages) {
+          try {
+            img.dispose();
+          } catch (_) {}
+        }
+      });
+    }
     _pendingBytes = null;
     _lastDecodedBytes = null;
     super.dispose();
