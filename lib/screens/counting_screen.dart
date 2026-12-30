@@ -17,10 +17,30 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 
 class CountingScreen extends StatefulWidget {
-  const CountingScreen({super.key});
+  final List<String> allowedCuIds;
+
+  const CountingScreen({super.key, this.allowedCuIds = const []});
 
   @override
   State<CountingScreen> createState() => _CountingScreenState();
+}
+
+enum _CuSessionState { pending, active, matched, mismatched }
+
+class _CuSessionValidationRecord {
+  final String cuId;
+  final int? cuSlotIndex;
+  final _CuSessionState state;
+  final int? reportedTotal;
+  final int candidateSum;
+
+  const _CuSessionValidationRecord({
+    required this.cuId,
+    this.cuSlotIndex,
+    required this.state,
+    this.reportedTotal,
+    this.candidateSum = 0,
+  });
 }
 
 class _CountingScreenState extends State<CountingScreen> {
@@ -34,12 +54,28 @@ class _CountingScreenState extends State<CountingScreen> {
   final List<Map<String, int>> _cuVotes = [{}, {}, {}, {}];
   final List<List<String>> _cuLiveLines = [[], [], [], []];
   final List<String?> _cuCurrentCandidate = [null, null, null, null];
-  final List<int?> _cuCurrentVotes = [null, null, null, null];
   final List<bool> _cuConnected = [false, false, false, false];
   final List<String?> _cuSlnum = [null, null, null, null];
   final List<List<String>> _cuPreDataLines = [[], [], [], []];
-  final List<int> _cuTotalPolled = [0, 0, 0, 0];
   final List<int> _cuCandidateCount = [0, 0, 0, 0];
+  final List<bool?> _cuAuthorized = [null, null, null, null];
+  final List<int?> _cuExpectedTotalPolled = [null, null, null, null];
+  final List<bool> _cuHasEnded = [false, false, false, false];
+  final List<bool> _cuUnauthorizedEnded = [false, false, false, false];
+
+  // ── Per-CU Scroll Controllers & Live-Follow State ─────────────────────────
+  final List<ScrollController> _cuScrollControllers = List.generate(
+    4,
+    (_) => ScrollController(),
+  );
+  final List<double> _cuLastRowHeights = [44.0, 44.0, 44.0, 44.0];
+  final List<bool> _cuUserScrolling = [false, false, false, false];
+  final List<Timer?> _cuScrollResumeTimers = List<Timer?>.filled(4, null);
+
+  // ── Validation Tracking Across All 10 Allowed CU IDs & 4 Slots ────────────
+  final Map<String, _CuSessionValidationRecord> _sessionCuRecords = {};
+  bool _validationDialogShownForBatch = false;
+  bool _isValidationDialogOpen = false;
 
   // ── Cumulative (from DB) ───────────────────────────────────────────────────
   Map<String, int> _cumulativeData = {};
@@ -481,8 +517,41 @@ class _CountingScreenState extends State<CountingScreen> {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // CU Event Handling
+  // CU ID Validation & Event Handling
   // ═══════════════════════════════════════════════════════════════════════════
+
+  String _normalizeCuId(String id) => id.trim().toUpperCase();
+
+  bool _isCuIdAllowed(String cuId) {
+    final normalized = _normalizeCuId(cuId);
+    if (normalized.isEmpty) return false;
+    if (widget.allowedCuIds.isEmpty) return true;
+    return widget.allowedCuIds.any((id) => _normalizeCuId(id) == normalized);
+  }
+
+  bool get _allConfiguredSlotsEnded {
+    if (_cuServices.isEmpty) return false;
+    bool anyAuthorizedEnded = false;
+    for (int i = 0; i < _cuServices.length; i++) {
+      if (_cuHasEnded[i]) {
+        anyAuthorizedEnded = true;
+      } else if (!_cuUnauthorizedEnded[i]) {
+        return false;
+      }
+    }
+    return anyAuthorizedEnded;
+  }
+
+  void _maybeShowEndOfRoundValidationDialog() {
+    if (!mounted) return;
+    if (!_allConfiguredSlotsEnded) return;
+    if (_validationDialogShownForBatch || _isValidationDialogOpen) return;
+    _validationDialogShownForBatch = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _isValidationDialogOpen) return;
+      _showCuValidationSummaryDialog();
+    });
+  }
 
   Future<void> _handleCuEvent(int cuIndex, CuEvent event) async {
     switch (event.type) {
@@ -490,12 +559,19 @@ class _CountingScreenState extends State<CountingScreen> {
         if (mounted) {
           setState(() {
             _cuConnected[cuIndex] = true;
+            _cuSlnum[cuIndex] = null;
+            _cuAuthorized[cuIndex] = null;
+            _cuExpectedTotalPolled[cuIndex] = null;
+            _cuCandidateCount[cuIndex] = 0;
+            _cuHasEnded[cuIndex] = false;
+            _cuUnauthorizedEnded[cuIndex] = false;
             // When a CU connects, reset its current round votes so 2nd column starts at 0
             _cuVotes[cuIndex].clear();
             _cuCurrentCandidate[cuIndex] = null;
-            _cuCurrentVotes[cuIndex] = null;
             _cuLiveLines[cuIndex].clear();
             _cuPreDataLines[cuIndex].clear();
+            _cuUserScrolling[cuIndex] = false;
+            _validationDialogShownForBatch = false;
           });
         }
         break;
@@ -508,23 +584,49 @@ class _CountingScreenState extends State<CountingScreen> {
 
       case CuEventType.preData:
         if (!mounted) return;
-        int? polledToPersist;
-        String? polledCuId;
-        setState(() {
-          if (event.slnum != null && event.slnum!.isNotEmpty) {
-            final newSlnum = event.slnum!.trim();
-            _cuSlnum[cuIndex] = newSlnum;
 
-            // Reset per-CU display state on new SLNUM
+        // First: CU ID validation on SLNUM
+        if (event.slnum != null) {
+          final newSlnum = event.slnum!.trim();
+          final isAuthorized = _isCuIdAllowed(newSlnum);
+          setState(() {
+            _cuSlnum[cuIndex] = newSlnum;
+            _cuAuthorized[cuIndex] = isAuthorized;
             _cuCurrentCandidate[cuIndex] = null;
-            _cuCurrentVotes[cuIndex] = null;
             _cuVotes[cuIndex].clear();
             _cuPreDataLines[cuIndex].clear();
             _cuLiveLines[cuIndex].clear();
-          }
+            _cuExpectedTotalPolled[cuIndex] = null;
+            _cuCandidateCount[cuIndex] = 0;
+            _cuHasEnded[cuIndex] = false;
+            _cuUnauthorizedEnded[cuIndex] = false;
+            _cuUserScrolling[cuIndex] = false;
+            _validationDialogShownForBatch = false;
+
+            if (isAuthorized) {
+              _sessionCuRecords[_normalizeCuId(
+                newSlnum,
+              )] = _CuSessionValidationRecord(
+                cuId: newSlnum,
+                cuSlotIndex: cuIndex,
+                state: _CuSessionState.active,
+              );
+            }
+          });
+          break;
+        }
+
+        // Ignore all pre-data for unauthorized or unvalidated CUs
+        if (_cuAuthorized[cuIndex] != true) {
+          break;
+        }
+
+        int? polledToPersist;
+        String? polledCuId;
+        setState(() {
           if (event.totalPolled != null) {
             final polled = event.totalPolled!;
-            _cuTotalPolled[cuIndex] = polled;
+            _cuExpectedTotalPolled[cuIndex] = polled;
 
             // Identify CU by unique CU ID (SLNUM or fallback)
             final cuIdentifier = _getCuIdentifier(cuIndex);
@@ -535,6 +637,16 @@ class _CountingScreenState extends State<CountingScreen> {
             );
             polledToPersist = polled;
             polledCuId = cuIdentifier;
+
+            _sessionCuRecords[_normalizeCuId(
+              cuIdentifier,
+            )] = _CuSessionValidationRecord(
+              cuId: cuIdentifier,
+              cuSlotIndex: cuIndex,
+              state: _CuSessionState.active,
+              reportedTotal: polled,
+              candidateSum: _cuVotes[cuIndex].values.fold(0, (a, b) => a + b),
+            );
           }
           if (event.candidateCount != null) {
             _cuCandidateCount[cuIndex] = event.candidateCount!;
@@ -565,22 +677,53 @@ class _CountingScreenState extends State<CountingScreen> {
         break;
 
       case CuEventType.end:
-        // CU is done — nothing special needed in multi-CU mode
+        if (_cuAuthorized[cuIndex] == false) {
+          if (mounted) {
+            setState(() {
+              _cuUnauthorizedEnded[cuIndex] = true;
+            });
+            _maybeShowEndOfRoundValidationDialog();
+          }
+          break;
+        }
+        if (_cuAuthorized[cuIndex] != true) {
+          break;
+        }
         if (mounted) {
+          final cuIdentifier = _getCuIdentifier(cuIndex);
+          final candSum = _cuVotes[cuIndex].values.fold<int>(
+            0,
+            (a, b) => a + b,
+          );
+          final expectedTotal = _cuExpectedTotalPolled[cuIndex];
+          final matched = expectedTotal != null && expectedTotal == candSum;
           setState(() {
-            // Keep displaying last candidate, just note completion via livelines
+            _cuHasEnded[cuIndex] = true;
             final liveLines = _cuLiveLines[cuIndex];
             if (liveLines.length >= 50) {
               liveLines.removeAt(0);
             }
             liveLines.add('END');
+            _sessionCuRecords[_normalizeCuId(
+              cuIdentifier,
+            )] = _CuSessionValidationRecord(
+              cuId: cuIdentifier,
+              cuSlotIndex: cuIndex,
+              state: matched
+                  ? _CuSessionState.matched
+                  : _CuSessionState.mismatched,
+              reportedTotal: expectedTotal,
+              candidateSum: candSum,
+            );
           });
+          _maybeShowEndOfRoundValidationDialog();
         }
         break;
     }
   }
 
   Future<void> _handleCandidateEvent(int cuIndex, CuEvent event) async {
+    if (_cuAuthorized[cuIndex] != true) return;
     if (event.candKey == null) return;
     final key = event.candKey!;
     final votes = event.candVotes ?? 0;
@@ -618,7 +761,6 @@ class _CountingScreenState extends State<CountingScreen> {
     setState(() {
       _cuVotes[cuIndex][key] = votes;
       _cuCurrentCandidate[cuIndex] = key;
-      _cuCurrentVotes[cuIndex] = votes;
 
       // Update candidate order
       if (!_candidateOrder.contains(key)) {
@@ -643,7 +785,19 @@ class _CountingScreenState extends State<CountingScreen> {
       if (cumSum > _totalPolledVotes) {
         _totalPolledVotes = cumSum;
       }
+
+      final candSum = _cuVotes[cuIndex].values.fold<int>(0, (a, b) => a + b);
+      _sessionCuRecords[_normalizeCuId(
+        cuIdentifier,
+      )] = _CuSessionValidationRecord(
+        cuId: cuIdentifier,
+        cuSlotIndex: cuIndex,
+        state: _CuSessionState.active,
+        reportedTotal: _cuExpectedTotalPolled[cuIndex],
+        candidateSum: candSum,
+      );
     });
+    _scheduleScrollCuToCurrent(cuIndex);
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -781,17 +935,23 @@ class _CountingScreenState extends State<CountingScreen> {
           _cuVotes[i].clear();
           _cuLiveLines[i].clear();
           _cuCurrentCandidate[i] = null;
-          _cuCurrentVotes[i] = null;
           _cuSlnum[i] = null;
           _cuPreDataLines[i].clear();
-          _cuTotalPolled[i] = 0;
           _cuCandidateCount[i] = 0;
+          _cuAuthorized[i] = null;
+          _cuExpectedTotalPolled[i] = null;
+          _cuHasEnded[i] = false;
+          _cuUnauthorizedEnded[i] = false;
+          _cuUserScrolling[i] = false;
         }
         _cumulativeData.clear();
         _candidateOrder.clear();
         _totalPolledVotes = 0;
         _allCuTotalPolled.clear();
         _cuResultsByCuId.clear();
+        _sessionCuRecords.clear();
+        _validationDialogShownForBatch = false;
+        _isValidationDialogOpen = false;
       });
       ConstituencyService.instance.clearCache();
       if (mounted) {
@@ -1933,6 +2093,12 @@ class _CountingScreenState extends State<CountingScreen> {
   void dispose() {
     _autoScrollTimer?.cancel();
     _userInteractionResumeTimer?.cancel();
+    for (final timer in _cuScrollResumeTimers) {
+      timer?.cancel();
+    }
+    for (final controller in _cuScrollControllers) {
+      controller.dispose();
+    }
     _candScrollController.dispose();
     _cumScrollController.dispose();
     for (final sub in _cuSubs) {
@@ -1967,6 +2133,10 @@ class _CountingScreenState extends State<CountingScreen> {
               _buildHeaderPanel(scale),
               SizedBox(height: outerPadding),
               Expanded(child: _buildMainContent(scale)),
+              if (widget.allowedCuIds.isNotEmpty) ...[
+                SizedBox(height: (outerPadding * 0.75).clamp(4.0, 16.0)),
+                _buildAllowedCuIdsFooter(scale),
+              ],
             ],
           ),
         ),
@@ -2134,6 +2304,10 @@ class _CountingScreenState extends State<CountingScreen> {
                         '$_totalPolledVotes',
                         scale,
                       ),
+                      if (_cuHasEnded.any((e) => e)) ...[
+                        SizedBox(width: gapSm),
+                        _buildValidationTriggerChip(scale),
+                      ],
                       SizedBox(width: gap),
                       verticalDivider(),
                       SizedBox(width: gap),
@@ -3146,12 +3320,23 @@ class _CountingScreenState extends State<CountingScreen> {
   ) {
     final connected = _cuConnected[cuIndex];
     final candKey = _cuCurrentCandidate[cuIndex];
-    final votes = _cuCurrentVotes[cuIndex];
     final preLines = _cuPreDataLines[cuIndex];
     final cuSerial = _cuSlnum[cuIndex];
+    final isAuthorized = _cuAuthorized[cuIndex];
+    final expectedTotal = _cuExpectedTotalPolled[cuIndex];
+    final hasCandidateData =
+        isAuthorized == true &&
+        (candKey != null || _cuVotes[cuIndex].isNotEmpty);
 
     final candFontSize = _fs(42, scale, min: 18, max: 88);
     final votesFontSize = _fs(36, scale, min: 16, max: 76);
+
+    final Color headerBg = isAuthorized == false
+        ? _primarySoft
+        : (connected ? _primary : _primarySoft);
+    final Color headerFg = isAuthorized == false
+        ? _textSecondary
+        : (connected ? _white : _textSecondary);
 
     return Container(
       decoration: BoxDecoration(
@@ -3160,7 +3345,7 @@ class _CountingScreenState extends State<CountingScreen> {
         border: Border.all(color: _border, width: 1.5),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.05),
+            color: Colors.black.withValues(alpha: 0.05),
             blurRadius: 14,
             offset: const Offset(0, 4),
           ),
@@ -3173,10 +3358,10 @@ class _CountingScreenState extends State<CountingScreen> {
           Container(
             padding: EdgeInsets.symmetric(
               horizontal: (13 * scale).clamp(8.0, 24.0),
-              vertical: (10 * scale).clamp(6.0, 18.0),
+              vertical: (9 * scale).clamp(6.0, 16.0),
             ),
             decoration: BoxDecoration(
-              color: connected ? _primary : _primarySoft,
+              color: headerBg,
               borderRadius: const BorderRadius.only(
                 topLeft: Radius.circular(9),
                 topRight: Radius.circular(9),
@@ -3184,49 +3369,85 @@ class _CountingScreenState extends State<CountingScreen> {
             ),
             child: Row(
               children: [
-                Icon(
-                  Icons.device_hub_rounded,
-                  size: _fs(15, scale, min: 11, max: 28),
-                  color: connected ? _white.withOpacity(0.8) : _textSecondary,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: _fs(15, scale, min: 11.5, max: 30),
-                    fontWeight: FontWeight.w700,
-                    color: connected ? _white : _textSecondary,
-                    letterSpacing: 0.3,
-                  ),
-                ),
-                if (cuSerial != null && cuSerial.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Container(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: (8 * scale).clamp(5.0, 14.0),
-                        vertical: (2.5 * scale).clamp(1.5, 5.0),
-                      ),
-                      decoration: BoxDecoration(
-                        color: connected
-                            ? _white.withOpacity(0.18)
-                            : _primary.withOpacity(0.08),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        'ID: $cuSerial',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: _fs(12.5, scale, min: 9.5, max: 24),
-                          fontWeight: FontWeight.w700,
-                          color: connected ? _white : _primary,
-                          letterSpacing: 0.3,
-                        ),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.device_hub_rounded,
+                            size: _fs(15, scale, min: 11, max: 28),
+                            color: headerFg.withValues(alpha: 0.85),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            label,
+                            style: TextStyle(
+                              fontSize: _fs(15, scale, min: 11.5, max: 30),
+                              fontWeight: FontWeight.w700,
+                              color: headerFg,
+                              letterSpacing: 0.3,
+                            ),
+                          ),
+                          if (cuSerial != null && cuSerial.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: (8 * scale).clamp(5.0, 14.0),
+                                vertical: (2.5 * scale).clamp(1.5, 5.0),
+                              ),
+                              decoration: BoxDecoration(
+                                color: isAuthorized == false
+                                    ? _primary.withValues(alpha: 0.08)
+                                    : (connected
+                                          ? _white.withValues(alpha: 0.18)
+                                          : _primary.withValues(alpha: 0.08)),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                'ID: $cuSerial',
+                                style: TextStyle(
+                                  fontSize: _fs(12.5, scale, min: 9.5, max: 24),
+                                  fontWeight: FontWeight.w700,
+                                  color: isAuthorized == false
+                                      ? _textPrimary
+                                      : (connected ? _white : _primary),
+                                  letterSpacing: 0.3,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (isAuthorized == false) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: (6 * scale).clamp(4.0, 10.0),
+                                vertical: (2 * scale).clamp(1.0, 4.0),
+                              ),
+                              decoration: BoxDecoration(
+                                color: _textMuted.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                'Unlisted',
+                                style: TextStyle(
+                                  fontSize: _fs(10.5, scale, min: 8.5, max: 18),
+                                  fontWeight: FontWeight.w700,
+                                  color: _textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ),
-                ],
-                const Spacer(),
+                ),
+                const SizedBox(width: 8),
                 if (cuIndex < _cuServices.length) ...[
                   Tooltip(
                     message: 'Reconnect $label',
@@ -3238,9 +3459,7 @@ class _CountingScreenState extends State<CountingScreen> {
                         child: Icon(
                           Icons.refresh_rounded,
                           size: _fs(15, scale, min: 11, max: 24),
-                          color: connected
-                              ? _white.withOpacity(0.85)
-                              : _textSecondary,
+                          color: headerFg.withValues(alpha: 0.85),
                         ),
                       ),
                     ),
@@ -3252,12 +3471,14 @@ class _CountingScreenState extends State<CountingScreen> {
                   width: (9 * scale).clamp(7.0, 16.0),
                   height: (9 * scale).clamp(7.0, 16.0),
                   decoration: BoxDecoration(
-                    color: connected ? _success : _textMuted.withOpacity(0.5),
+                    color: connected
+                        ? _success
+                        : _textMuted.withValues(alpha: 0.5),
                     shape: BoxShape.circle,
                     boxShadow: connected
                         ? [
                             BoxShadow(
-                              color: _success.withOpacity(0.6),
+                              color: _success.withValues(alpha: 0.6),
                               blurRadius: 4,
                               spreadRadius: 1,
                             ),
@@ -3271,7 +3492,9 @@ class _CountingScreenState extends State<CountingScreen> {
                   style: TextStyle(
                     fontSize: _fs(11.5, scale, min: 9, max: 22),
                     fontWeight: FontWeight.w600,
-                    color: connected ? _success : _textMuted.withOpacity(0.7),
+                    color: connected
+                        ? (isAuthorized == false ? _textSecondary : _success)
+                        : _textMuted.withValues(alpha: 0.7),
                   ),
                 ),
               ],
@@ -3279,37 +3502,1469 @@ class _CountingScreenState extends State<CountingScreen> {
           ),
           // Body
           Expanded(
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: Center(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: (12 * scale).clamp(6.0, 24.0),
+            child: isAuthorized == false
+                ? _buildCuPanelUnauthorizedBlank(cuSerial ?? '', scale)
+                : hasCandidateData
+                ? _buildCuScrollableCandidateBody(
+                    cuIndex,
+                    label,
+                    candKey,
+                    scale,
+                  )
+                : Stack(
+                    children: [
+                      Positioned.fill(
+                        child: Center(
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: (12 * scale).clamp(6.0, 24.0),
+                            ),
+                            child: isAuthorized == true && expectedTotal != null
+                                ? _buildCuPanelInitialTotalVotes(
+                                    expectedTotal,
+                                    _cuCandidateCount[cuIndex],
+                                    candFontSize,
+                                    votesFontSize,
+                                    scale,
+                                  )
+                                : isAuthorized == true && preLines.isNotEmpty
+                                ? _buildCuPanelPreDataDisplay(
+                                    preLines,
+                                    candFontSize,
+                                    votesFontSize,
+                                    scale,
+                                  )
+                                : _buildCuPanelWaiting(connected, scale),
+                          ),
+                        ),
                       ),
-                      child: candKey != null
-                          ? _buildCuPanelCandidateDisplay(
-                              candKey,
-                              votes,
-                              candFontSize,
-                              votesFontSize,
-                              scale,
-                            )
-                          : preLines.isNotEmpty
-                          ? _buildCuPanelPreDataDisplay(
-                              preLines,
-                              candFontSize,
-                              votesFontSize,
-                              scale,
-                            )
-                          : _buildCuPanelWaiting(connected, scale),
+                      Positioned(
+                        bottom: (8 * scale).clamp(5.0, 14.0),
+                        right: (8 * scale).clamp(5.0, 14.0),
+                        child: _buildCuDownloadButton(cuIndex, label, scale),
+                      ),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCuPanelUnauthorizedBlank(String cuSerial, double scale) {
+    return Container(
+      color: _bgCard,
+      alignment: Alignment.center,
+      padding: EdgeInsets.all((16 * scale).clamp(8.0, 28.0)),
+      child: Text(
+        cuSerial.isNotEmpty ? 'CU ID: $cuSerial' : '',
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          fontSize: _fs(16, scale, min: 12, max: 30),
+          fontWeight: FontWeight.w700,
+          color: _textMuted.withValues(alpha: 0.7),
+          letterSpacing: 0.4,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCuPanelInitialTotalVotes(
+    int totalVotes,
+    int candidateCount,
+    double titleFontSize,
+    double valueFontSize,
+    double scale,
+  ) {
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          _buildCuPanelKeyValueDisplay(
+            'TOTAL VOTES',
+            '$totalVotes',
+            titleFontSize,
+            valueFontSize,
+            scale,
+          ),
+          SizedBox(height: (10 * scale).clamp(6.0, 18.0)),
+          Text(
+            candidateCount > 0
+                ? 'Candidates: $candidateCount • Waiting for candidate counts...'
+                : 'Waiting for candidate counts...',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: _fs(12, scale, min: 9.5, max: 20),
+              fontWeight: FontWeight.w600,
+              color: _textMuted,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  int? _extractCandNumber(String key) {
+    final upper = key.trim().toUpperCase();
+    if (upper.startsWith('CAND-')) {
+      return int.tryParse(upper.substring(5));
+    }
+    return int.tryParse(upper);
+  }
+
+  String? _candidateNameForKey(String key) {
+    final num = _extractCandNumber(key);
+    if (num == null) return null;
+    for (final c in _constituencyCandidates) {
+      if (c.number == num) return c.name;
+    }
+    return null;
+  }
+
+  List<String> _getOrderedCandidateKeysForCu(int cuIndex) {
+    final Set<String> keySet = {};
+    final List<String> extraNonNumeric = [];
+
+    void addKey(String key) {
+      final num = _extractCandNumber(key);
+      if (num != null) {
+        keySet.add('CAND-$num');
+      } else if (!keySet.contains(key)) {
+        keySet.add(key);
+        extraNonNumeric.add(key);
+      }
+    }
+
+    for (final c in _constituencyCandidates) {
+      addKey('CAND-${c.number}');
+    }
+    final expectedCount = _cuCandidateCount[cuIndex];
+    for (int n = 1; n <= expectedCount; n++) {
+      addKey('CAND-$n');
+    }
+    for (final k in _cuVotes[cuIndex].keys) {
+      addKey(k);
+    }
+
+    final numericKeys =
+        keySet.where((k) => _extractCandNumber(k) != null).toList()..sort(
+          (a, b) => (_extractCandNumber(a) ?? 0).compareTo(
+            _extractCandNumber(b) ?? 0,
+          ),
+        );
+
+    return [...numericKeys, ...extraNonNumeric];
+  }
+
+  void _scheduleScrollCuToCurrent(int cuIndex) {
+    if (_cuUserScrolling[cuIndex]) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _scrollCuToCurrent(cuIndex);
+    });
+  }
+
+  void _scrollCuToCurrent(int cuIndex, {bool force = false}) {
+    if (!force && _cuUserScrolling[cuIndex]) return;
+    final currentKey = _cuCurrentCandidate[cuIndex];
+    if (currentKey == null) return;
+    final controller = _cuScrollControllers[cuIndex];
+    if (!controller.hasClients) return;
+
+    final keys = _getOrderedCandidateKeysForCu(cuIndex);
+    final currentIndex = keys.indexOf(currentKey);
+    if (currentIndex < 0) return;
+
+    final rowHeight = _cuLastRowHeights[cuIndex];
+    final maxExtent = controller.position.maxScrollExtent;
+    final targetOffset = ((currentIndex - 2) * rowHeight).clamp(0.0, maxExtent);
+
+    if ((controller.offset - targetOffset).abs() > 1.0) {
+      controller.animateTo(
+        targetOffset,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  bool _handleCuScrollNotification(
+    int cuIndex,
+    ScrollNotification notification,
+  ) {
+    if (notification is UserScrollNotification) {
+      if (notification.direction != ScrollDirection.idle) {
+        _setCuUserScrolling(cuIndex);
+      }
+    } else if (notification is ScrollUpdateNotification &&
+        notification.dragDetails != null) {
+      _setCuUserScrolling(cuIndex);
+    }
+    return false;
+  }
+
+  void _setCuUserScrolling(int cuIndex) {
+    if (!_cuUserScrolling[cuIndex]) {
+      setState(() => _cuUserScrolling[cuIndex] = true);
+    }
+    _cuScrollResumeTimers[cuIndex]?.cancel();
+    _cuScrollResumeTimers[cuIndex] = Timer(const Duration(seconds: 6), () {
+      if (mounted) {
+        setState(() => _cuUserScrolling[cuIndex] = false);
+      }
+    });
+  }
+
+  Widget _buildCuScrollableCandidateBody(
+    int cuIndex,
+    String label,
+    String? currentKey,
+    double scale,
+  ) {
+    final orderedKeys = _getOrderedCandidateKeysForCu(cuIndex);
+    final currentIndex = currentKey != null
+        ? orderedKeys.indexOf(currentKey)
+        : -1;
+    final cuVotesMap = _cuVotes[cuIndex];
+    final expectedTotal = _cuExpectedTotalPolled[cuIndex];
+    final hasEnded = _cuHasEnded[cuIndex];
+    final candSum = cuVotesMap.values.fold<int>(0, (a, b) => a + b);
+    final bool? isMatched = hasEnded
+        ? (expectedTotal != null && expectedTotal == candSum)
+        : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Sub-header bar
+        Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: (12 * scale).clamp(8.0, 20.0),
+            vertical: (5 * scale).clamp(3.0, 9.0),
+          ),
+          decoration: const BoxDecoration(
+            color: _headerLight,
+            border: Border(bottom: BorderSide(color: _border, width: 1)),
+          ),
+          child: Row(
+            children: [
+              Text(
+                'CANDIDATE',
+                style: TextStyle(
+                  fontSize: _fs(10.5, scale, min: 8.5, max: 18),
+                  fontWeight: FontWeight.w800,
+                  color: _primary,
+                  letterSpacing: 0.4,
+                ),
+              ),
+              const Spacer(),
+              if (currentIndex >= 0)
+                Text(
+                  '${currentIndex + 1} / ${orderedKeys.length}',
+                  style: TextStyle(
+                    fontSize: _fs(10.5, scale, min: 8.5, max: 17),
+                    fontWeight: FontWeight.w700,
+                    color: _textMuted,
+                  ),
+                ),
+              const Spacer(),
+              Text(
+                'VOTES',
+                style: TextStyle(
+                  fontSize: _fs(10.5, scale, min: 8.5, max: 18),
+                  fontWeight: FontWeight.w800,
+                  color: _primary,
+                  letterSpacing: 0.4,
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // Scrollable list displaying 5 rows (prev 2, current, next 2)
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final viewportH = constraints.maxHeight;
+              final double rowHeight = (viewportH / 5.0).clamp(32.0, 92.0);
+              _cuLastRowHeights[cuIndex] = rowHeight;
+
+              return NotificationListener<ScrollNotification>(
+                onNotification: (n) => _handleCuScrollNotification(cuIndex, n),
+                child: Scrollbar(
+                  controller: _cuScrollControllers[cuIndex],
+                  thumbVisibility: true,
+                  interactive: true,
+                  thickness: (6 * scale).clamp(4.0, 10.0),
+                  radius: const Radius.circular(4),
+                  child: ListView.builder(
+                    controller: _cuScrollControllers[cuIndex],
+                    itemExtent: rowHeight,
+                    padding: EdgeInsets.only(
+                      right: (10 * scale).clamp(6.0, 14.0),
+                      left: (6 * scale).clamp(4.0, 10.0),
+                    ),
+                    itemCount: orderedKeys.length,
+                    itemBuilder: (context, idx) {
+                      final key = orderedKeys[idx];
+                      final isReceived = cuVotesMap.containsKey(key);
+                      final votesVal = cuVotesMap[key];
+                      final isCurrent = key == currentKey;
+                      final int distance = currentIndex >= 0
+                          ? (idx - currentIndex)
+                          : 999;
+                      final bool isWindowNeighbor =
+                          !isCurrent && distance.abs() <= 2;
+
+                      return _buildCuCandidateScrollRow(
+                        candKey: key,
+                        candName: _candidateNameForKey(key),
+                        votes: votesVal,
+                        isReceived: isReceived,
+                        isCurrent: isCurrent,
+                        isWindowNeighbor: isWindowNeighbor,
+                        distanceFromCurrent: distance,
+                        index: idx,
+                        rowHeight: rowHeight,
+                        scale: scale,
+                      );
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+
+        // Bottom info & action strip (Total Votes, status, Live jump, Export)
+        Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: (10 * scale).clamp(6.0, 16.0),
+            vertical: (5 * scale).clamp(4.0, 10.0),
+          ),
+          decoration: const BoxDecoration(
+            color: _primarySofter,
+            border: Border(top: BorderSide(color: _border, width: 1)),
+            borderRadius: BorderRadius.only(
+              bottomLeft: Radius.circular(10),
+              bottomRight: Radius.circular(10),
+            ),
+          ),
+          child: Row(
+            children: [
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: (8 * scale).clamp(5.0, 12.0),
+                          vertical: (3 * scale).clamp(2.0, 6.0),
+                        ),
+                        decoration: BoxDecoration(
+                          color: _white,
+                          borderRadius: BorderRadius.circular(7),
+                          border: Border.all(color: _border),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Total Votes: ',
+                              style: TextStyle(
+                                fontSize: _fs(11, scale, min: 9, max: 18),
+                                fontWeight: FontWeight.w600,
+                                color: _textSecondary,
+                              ),
+                            ),
+                            Text(
+                              expectedTotal != null ? '$expectedTotal' : '--',
+                              style: TextStyle(
+                                fontSize: _fs(12, scale, min: 9.5, max: 20),
+                                fontWeight: FontWeight.w900,
+                                color: _primary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (isMatched != null) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: (7 * scale).clamp(5.0, 11.0),
+                            vertical: (3 * scale).clamp(2.0, 6.0),
+                          ),
+                          decoration: BoxDecoration(
+                            color: (isMatched ? _success : _error).withValues(
+                              alpha: 0.12,
+                            ),
+                            borderRadius: BorderRadius.circular(7),
+                            border: Border.all(
+                              color: (isMatched ? _success : _error).withValues(
+                                alpha: 0.45,
+                              ),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                isMatched
+                                    ? Icons.check_circle_rounded
+                                    : Icons.warning_amber_rounded,
+                                size: _fs(12, scale, min: 10, max: 18),
+                                color: isMatched ? _success : _error,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                isMatched ? 'Matched' : 'Mismatch',
+                                style: TextStyle(
+                                  fontSize: _fs(10.5, scale, min: 8.5, max: 17),
+                                  fontWeight: FontWeight.w800,
+                                  color: isMatched ? _success : _error,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ] else if (_cuUserScrolling[cuIndex] &&
+                          currentIndex >= 0) ...[
+                        const SizedBox(width: 6),
+                        InkWell(
+                          onTap: () {
+                            _cuScrollResumeTimers[cuIndex]?.cancel();
+                            setState(() => _cuUserScrolling[cuIndex] = false);
+                            _scrollCuToCurrent(cuIndex, force: true);
+                          },
+                          borderRadius: BorderRadius.circular(7),
+                          child: Container(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: (7 * scale).clamp(5.0, 11.0),
+                              vertical: (3 * scale).clamp(2.0, 6.0),
+                            ),
+                            decoration: BoxDecoration(
+                              color: _primary.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(7),
+                              border: Border.all(
+                                color: _primary.withValues(alpha: 0.3),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.my_location_rounded,
+                                  size: _fs(11, scale, min: 9, max: 16),
+                                  color: _primary,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Current',
+                                  style: TextStyle(
+                                    fontSize: _fs(
+                                      10.5,
+                                      scale,
+                                      min: 8.5,
+                                      max: 16,
+                                    ),
+                                    fontWeight: FontWeight.w700,
+                                    color: _primary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              _buildCuDownloadButton(cuIndex, label, scale),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCuCandidateScrollRow({
+    required String candKey,
+    required String? candName,
+    required int? votes,
+    required bool isReceived,
+    required bool isCurrent,
+    required bool isWindowNeighbor,
+    required int distanceFromCurrent,
+    required int index,
+    required double rowHeight,
+    required double scale,
+  }) {
+    final bool compact = rowHeight < 42.0;
+    final titleFontSize = compact
+        ? _fs(12.5, scale, min: 10.5, max: 20)
+        : _fs(14.5, scale, min: 11.5, max: 24);
+    final votesFontSize = compact
+        ? _fs(13.5, scale, min: 11, max: 22)
+        : _fs(16, scale, min: 12, max: 26);
+
+    final Color bgColor = isCurrent
+        ? _headerLight
+        : isWindowNeighbor
+        ? (index.isEven ? _bgCardAlt.withValues(alpha: 0.65) : _white)
+        : (index.isEven
+              ? _bgCardAlt.withValues(alpha: 0.4)
+              : Colors.transparent);
+
+    return Container(
+      margin: EdgeInsets.symmetric(vertical: compact ? 1.5 : 2.5),
+      padding: EdgeInsets.symmetric(horizontal: (8 * scale).clamp(5.0, 14.0)),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isCurrent
+              ? _primary
+              : (isWindowNeighbor
+                    ? _border.withValues(alpha: 0.7)
+                    : Colors.transparent),
+          width: isCurrent ? 1.6 : 1.0,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          if (isCurrent) ...[
+            Container(
+              width: 4,
+              height: (rowHeight * 0.52).clamp(14.0, 34.0),
+              margin: const EdgeInsets.only(right: 8),
+              decoration: BoxDecoration(
+                color: _primary,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ],
+          Expanded(
+            child: Row(
+              children: [
+                Flexible(
+                  fit: (candName != null && candName.isNotEmpty)
+                      ? FlexFit.loose
+                      : FlexFit.tight,
+                  child: Text(
+                    candKey,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: titleFontSize,
+                      fontWeight: isCurrent ? FontWeight.w900 : FontWeight.w700,
+                      color: isCurrent ? _primary : _textPrimary,
                     ),
                   ),
                 ),
-                Positioned(
-                  bottom: (8 * scale).clamp(5.0, 14.0),
-                  right: (8 * scale).clamp(5.0, 14.0),
-                  child: _buildCuDownloadButton(cuIndex, label, scale),
+                if (candName != null && candName.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      candName,
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: _fs(11, scale, min: 9, max: 18),
+                        fontWeight: FontWeight.w500,
+                        color: _textMuted,
+                      ),
+                    ),
+                  ),
+                ],
+                if (isCurrent) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _primary,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      'CURR',
+                      style: TextStyle(
+                        fontSize: _fs(9, scale, min: 7.5, max: 14),
+                        fontWeight: FontWeight.w800,
+                        color: _white,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                  ),
+                ] else if (isWindowNeighbor) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    distanceFromCurrent < 0 ? 'PREV' : 'NEXT',
+                    style: TextStyle(
+                      fontSize: _fs(8.5, scale, min: 7, max: 13),
+                      fontWeight: FontWeight.w700,
+                      color: _textMuted.withValues(alpha: 0.75),
+                      letterSpacing: 0.3,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            constraints: BoxConstraints(
+              minWidth: (48 * scale).clamp(38.0, 82.0),
+            ),
+            padding: EdgeInsets.symmetric(
+              horizontal: (9 * scale).clamp(6.0, 14.0),
+              vertical: compact ? 2.5 : 4.0,
+            ),
+            decoration: BoxDecoration(
+              color: isCurrent
+                  ? _primary
+                  : (isReceived
+                        ? _primarySoft.withValues(alpha: 0.85)
+                        : _primarySofter),
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(
+                color: isCurrent
+                    ? _primary
+                    : (isReceived ? _border : _border.withValues(alpha: 0.6)),
+              ),
+            ),
+            child: Text(
+              isReceived ? '${votes ?? 0}' : '--',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: votesFontSize,
+                fontWeight: FontWeight.w900,
+                color: isCurrent
+                    ? _white
+                    : (isReceived ? _primary : _textMuted),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildValidationTriggerChip(double scale) {
+    int endedCount = 0;
+    int matchedCount = 0;
+    int mismatchedCount = 0;
+
+    for (int i = 0; i < _cuServices.length; i++) {
+      if (_cuHasEnded[i]) {
+        endedCount++;
+        final expected = _cuExpectedTotalPolled[i];
+        final candSum = _cuVotes[i].values.fold<int>(0, (a, b) => a + b);
+        if (expected != null && expected == candSum) {
+          matchedCount++;
+        } else {
+          mismatchedCount++;
+        }
+      }
+    }
+
+    final bool hasMismatch = mismatchedCount > 0;
+    final bool allMatched =
+        _allConfiguredSlotsEnded && !hasMismatch && matchedCount > 0;
+    final Color accent = hasMismatch
+        ? _error
+        : (allMatched ? _success : const Color(0xFFF59E0B));
+
+    final String label = hasMismatch
+        ? 'Mismatch ($mismatchedCount)'
+        : (allMatched
+              ? 'Verified ($endedCount)'
+              : 'Validate ($endedCount/${_cuServices.length})');
+
+    return Tooltip(
+      message: 'View CU Total vs Candidate Sum Validation',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: _showCuValidationSummaryDialog,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: (12 * scale).clamp(8.0, 20.0),
+              vertical: (8 * scale).clamp(5.0, 14.0),
+            ),
+            decoration: BoxDecoration(
+              color: _white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: accent, width: 1.5),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  hasMismatch
+                      ? Icons.warning_amber_rounded
+                      : (allMatched
+                            ? Icons.verified_rounded
+                            : Icons.fact_check_rounded),
+                  size: _fs(16, scale, min: 13, max: 26),
+                  color: accent,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: _fs(12.5, scale, min: 9.5, max: 22),
+                    fontWeight: FontWeight.w800,
+                    color: hasMismatch ? _error : _primary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAllowedCuIdsFooter(double scale) {
+    final completedCount = widget.allowedCuIds.where((id) {
+      final rec = _sessionCuRecords[_normalizeCuId(id)];
+      return rec != null &&
+          (rec.state == _CuSessionState.matched ||
+              rec.state == _CuSessionState.mismatched);
+    }).length;
+
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(
+        horizontal: (12 * scale).clamp(8.0, 20.0),
+        vertical: (8 * scale).clamp(5.0, 14.0),
+      ),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _border, width: 1.5),
+        boxShadow: [
+          BoxShadow(
+            color: _primary.withValues(alpha: 0.07),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: (10 * scale).clamp(6.0, 16.0),
+              vertical: (6 * scale).clamp(4.0, 10.0),
+            ),
+            decoration: BoxDecoration(
+              color: _primary,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.verified_user_rounded,
+                  size: _fs(14, scale, min: 11, max: 22),
+                  color: _white,
+                ),
+                const SizedBox(width: 6),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'REGISTERED CUs',
+                      style: TextStyle(
+                        fontSize: _fs(10.5, scale, min: 8.5, max: 16),
+                        fontWeight: FontWeight.w800,
+                        color: _white,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                    Text(
+                      '$completedCount / ${widget.allowedCuIds.length} Verified',
+                      style: TextStyle(
+                        fontSize: _fs(9.5, scale, min: 8, max: 15),
+                        fontWeight: FontWeight.w600,
+                        color: _white.withValues(alpha: 0.8),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          SizedBox(width: (10 * scale).clamp(6.0, 16.0)),
+          Expanded(
+            child: Row(
+              children: [
+                for (int i = 0; i < widget.allowedCuIds.length; i++) ...[
+                  if (i > 0) SizedBox(width: (6 * scale).clamp(3.0, 10.0)),
+                  Expanded(
+                    child: _buildFooterCuIdChip(
+                      i,
+                      widget.allowedCuIds[i],
+                      scale,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFooterCuIdChip(int index, String cuId, double scale) {
+    final record = _sessionCuRecords[_normalizeCuId(cuId)];
+    final state = record?.state ?? _CuSessionState.pending;
+
+    late final Color bgColor;
+    late final Color borderColor;
+    late final Color badgeBg;
+    late final Color badgeFg;
+    late final Color textColor;
+    late final IconData? statusIcon;
+    late final String tooltipMsg;
+
+    switch (state) {
+      case _CuSessionState.active:
+        bgColor = _headerLight;
+        borderColor = _primary;
+        badgeBg = _primary;
+        badgeFg = _white;
+        textColor = _primary;
+        statusIcon = Icons.sensors_rounded;
+        final slot = record?.cuSlotIndex;
+        final slotName = slot != null ? 'CU-0${slot + 1}' : 'Active';
+        tooltipMsg =
+            '$cuId • Active on $slotName'
+            '${record?.reportedTotal != null ? ' (Total Votes: ${record!.reportedTotal})' : ''}';
+      case _CuSessionState.matched:
+        bgColor = _success.withValues(alpha: 0.09);
+        borderColor = _success.withValues(alpha: 0.6);
+        badgeBg = _success;
+        badgeFg = _white;
+        textColor = _textPrimary;
+        statusIcon = Icons.check_circle_rounded;
+        tooltipMsg =
+            '$cuId • Matched (Total: ${record?.reportedTotal ?? 0}, Cand Sum: ${record?.candidateSum ?? 0})';
+      case _CuSessionState.mismatched:
+        bgColor = _error.withValues(alpha: 0.08);
+        borderColor = _error.withValues(alpha: 0.6);
+        badgeBg = _error;
+        badgeFg = _white;
+        textColor = _error;
+        statusIcon = Icons.warning_amber_rounded;
+        tooltipMsg =
+            '$cuId • Mismatched (Total: ${record?.reportedTotal ?? 'N/A'}, Cand Sum: ${record?.candidateSum ?? 0})';
+      case _CuSessionState.pending:
+        bgColor = _primarySofter;
+        borderColor = _border;
+        badgeBg = _primarySoft;
+        badgeFg = _textSecondary;
+        textColor = _textPrimary;
+        statusIcon = null;
+        tooltipMsg = '$cuId • Waiting for CU connection';
+    }
+
+    return Tooltip(
+      message: tooltipMsg,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () => _showFooterCuDetailDialog(index, cuId, record),
+          borderRadius: BorderRadius.circular(8),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 220),
+            padding: EdgeInsets.symmetric(
+              horizontal: (7 * scale).clamp(4.0, 11.0),
+              vertical: (6 * scale).clamp(4.0, 9.0),
+            ),
+            decoration: BoxDecoration(
+              color: bgColor,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: borderColor,
+                width: state == _CuSessionState.active ? 1.6 : 1.1,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: (5 * scale).clamp(3.0, 7.0),
+                    vertical: (1.5 * scale).clamp(1.0, 3.0),
+                  ),
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    '${index + 1}',
+                    style: TextStyle(
+                      fontSize: _fs(10, scale, min: 8, max: 15),
+                      fontWeight: FontWeight.w800,
+                      color: badgeFg,
+                    ),
+                  ),
+                ),
+                SizedBox(width: (5 * scale).clamp(3.0, 7.0)),
+                Expanded(
+                  child: Text(
+                    cuId,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: _fs(11.5, scale, min: 9, max: 18),
+                      fontWeight: FontWeight.w800,
+                      color: textColor,
+                    ),
+                  ),
+                ),
+                if (statusIcon != null) ...[
+                  const SizedBox(width: 3),
+                  Icon(
+                    statusIcon,
+                    size: _fs(13, scale, min: 10, max: 19),
+                    color: state == _CuSessionState.active
+                        ? _primary
+                        : (state == _CuSessionState.matched
+                              ? _success
+                              : _error),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showFooterCuDetailDialog(
+    int index,
+    String cuId,
+    _CuSessionValidationRecord? record,
+  ) {
+    final state = record?.state ?? _CuSessionState.pending;
+    final String statusText;
+    final Color statusColor;
+    switch (state) {
+      case _CuSessionState.active:
+        final slot = record?.cuSlotIndex;
+        statusText = slot != null
+            ? 'Currently Active on CU-0${slot + 1}'
+            : 'Currently Active';
+        statusColor = _primary;
+      case _CuSessionState.matched:
+        statusText = 'Completed — Total Votes Matched';
+        statusColor = _success;
+      case _CuSessionState.mismatched:
+        statusText = 'Completed — Total Votes Mismatched';
+        statusColor = _error;
+      case _CuSessionState.pending:
+        statusText = 'Pending — Not Yet Connected';
+        statusColor = _textMuted;
+    }
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        backgroundColor: _white,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        '#${index + 1}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          color: statusColor,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            cuId,
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: _textPrimary,
+                            ),
+                          ),
+                          Text(
+                            statusText,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: statusColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: _primarySofter,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: _border),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'CU Total Votes Reported:',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: _textSecondary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${record?.reportedTotal ?? '--'}',
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: _primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Sum of Candidate Votes:',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: _textSecondary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            record != null ? '${record.candidateSum}' : '--',
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: _primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                ElevatedButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _primary,
+                    foregroundColor: _white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  child: const Text(
+                    'OK',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showCuValidationSummaryDialog() async {
+    if (_isValidationDialogOpen || !mounted) return;
+    _isValidationDialogOpen = true;
+
+    final int slotCount = math.max(_cuServices.length, 4);
+    int matchedCount = 0;
+    int mismatchedCount = 0;
+
+    for (int i = 0; i < slotCount; i++) {
+      if (i < _cuServices.length &&
+          _cuAuthorized[i] == true &&
+          _cuHasEnded[i]) {
+        final expected = _cuExpectedTotalPolled[i];
+        final candSum = _cuVotes[i].values.fold<int>(0, (a, b) => a + b);
+        if (expected != null && expected == candSum) {
+          matchedCount++;
+        } else {
+          mismatchedCount++;
+        }
+      }
+    }
+
+    final bool anyMismatch = mismatchedCount > 0;
+    final Color bannerAccent = anyMismatch ? _error : _success;
+
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => Dialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+          backgroundColor: _white,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 24,
+            vertical: 20,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 660,
+              maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Header
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 18,
+                  ),
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [_primary, _primaryDark],
+                    ),
+                    borderRadius: BorderRadius.only(
+                      topLeft: Radius.circular(18),
+                      topRight: Radius.circular(18),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: bannerAccent.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: bannerAccent.withValues(alpha: 0.6),
+                          ),
+                        ),
+                        child: Icon(
+                          anyMismatch
+                              ? Icons.warning_amber_rounded
+                              : Icons.verified_rounded,
+                          color: bannerAccent,
+                          size: 26,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'CU Vote Count Validation',
+                              style: TextStyle(
+                                fontSize: 19,
+                                fontWeight: FontWeight.w800,
+                                color: _white,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              anyMismatch
+                                  ? '$mismatchedCount CU(s) mismatched • $matchedCount CU(s) matched'
+                                  : '$matchedCount Control Unit(s) verified — All counts matched',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: _white.withValues(alpha: 0.85),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Body — All 4 CUs
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(22, 18, 22, 14),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (int i = 0; i < slotCount; i++) ...[
+                          if (i > 0) const SizedBox(height: 10),
+                          _buildValidationCuRowCard(i),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+
+                // Footer OK button
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 22,
+                    vertical: 15,
+                  ),
+                  decoration: const BoxDecoration(
+                    color: _primarySofter,
+                    border: Border(top: BorderSide(color: _border)),
+                    borderRadius: BorderRadius.only(
+                      bottomLeft: Radius.circular(18),
+                      bottomRight: Radius.circular(18),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      SizedBox(
+                        width: 140,
+                        child: ElevatedButton(
+                          key: const ValueKey('cu_validation_ok_button'),
+                          onPressed: () => Navigator.of(dialogContext).pop(),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: _primary,
+                            foregroundColor: _white,
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          child: const Text(
+                            'OK',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } finally {
+      _isValidationDialogOpen = false;
+    }
+  }
+
+  Widget _buildValidationCuRowCard(int cuIndex) {
+    final String cuLabel = 'CU-0${cuIndex + 1}';
+    final bool configured = cuIndex < _cuServices.length;
+    final String? serial = configured ? _cuSlnum[cuIndex] : null;
+    final bool? authorized = configured ? _cuAuthorized[cuIndex] : null;
+    final bool hasEnded = configured && _cuHasEnded[cuIndex];
+    final int? reportedTotal = configured
+        ? _cuExpectedTotalPolled[cuIndex]
+        : null;
+    final int candSum = configured
+        ? _cuVotes[cuIndex].values.fold<int>(0, (a, b) => a + b)
+        : 0;
+
+    late final Color statusColor;
+    late final IconData statusIcon;
+    late final String statusTitle;
+    late final String statusDetail;
+
+    if (!configured || authorized == null) {
+      statusColor = _textMuted;
+      statusIcon = Icons.link_off_rounded;
+      statusTitle = 'Not Connected';
+      statusDetail = 'No validated data received for $cuLabel';
+    } else if (authorized == false) {
+      statusColor = const Color(0xFFD97706);
+      statusIcon = Icons.block_rounded;
+      statusTitle = 'Unlisted CU ID';
+      statusDetail =
+          'ID "${serial ?? ''}" is not in the 10 provided CU IDs (not counted)';
+    } else if (!hasEnded) {
+      statusColor = _primaryLight;
+      statusIcon = Icons.hourglass_top_rounded;
+      statusTitle = 'In Progress';
+      statusDetail = 'Waiting for END signal from $cuLabel';
+    } else if (reportedTotal != null && reportedTotal == candSum) {
+      statusColor = _success;
+      statusIcon = Icons.check_circle_rounded;
+      statusTitle = 'Matched';
+      statusDetail =
+          'CU total votes ($reportedTotal) matched candidate sum ($candSum)';
+    } else {
+      statusColor = _error;
+      statusIcon = Icons.cancel_rounded;
+      statusTitle = 'Mismatched';
+      if (reportedTotal == null) {
+        statusDetail =
+            'CU total votes was not received (candidate sum: $candSum)';
+      } else {
+        final diff = candSum - reportedTotal;
+        final diffSign = diff > 0 ? '+' : '';
+        statusDetail =
+            'CU total ($reportedTotal) vs Candidate sum ($candSum) • Diff: $diffSign$diff';
+      }
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+      decoration: BoxDecoration(
+        color: statusColor.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: statusColor.withValues(alpha: 0.38),
+          width: 1.3,
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: _primary,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              cuLabel,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                color: _white,
+              ),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  serial != null && serial.isNotEmpty
+                      ? 'CU ID: $serial'
+                      : 'CU ID: --',
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: _textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  statusDetail,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: _textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          if (authorized == true && hasEnded) ...[
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  'Total: ${reportedTotal ?? '--'}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: _textSecondary,
+                  ),
+                ),
+                Text(
+                  'Sum: $candSum',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: _primary,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(width: 12),
+          ],
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: statusColor.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: statusColor.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(statusIcon, size: 16, color: statusColor),
+                const SizedBox(width: 6),
+                Text(
+                  statusTitle,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: statusColor,
+                  ),
                 ),
               ],
             ),
@@ -3527,22 +5182,6 @@ class _CountingScreenState extends State<CountingScreen> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _buildCuPanelCandidateDisplay(
-    String candKey,
-    int? votes,
-    double candFontSize,
-    double votesFontSize,
-    double scale,
-  ) {
-    return _buildCuPanelKeyValueDisplay(
-      candKey,
-      '${votes ?? 0}',
-      candFontSize,
-      votesFontSize,
-      scale,
     );
   }
 

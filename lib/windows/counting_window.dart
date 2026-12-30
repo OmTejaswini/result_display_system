@@ -2,12 +2,17 @@ import 'package:flutter/material.dart';
 import '../screens/counting_screen.dart';
 
 class CountingWindow extends StatelessWidget {
-  const CountingWindow({super.key});
+  final List<String> allowedCuIds;
+
+  const CountingWindow({
+    super.key,
+    this.allowedCuIds = const [],
+  });
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(
-      body: CountingScreen(),
+    return Scaffold(
+      body: CountingScreen(allowedCuIds: allowedCuIds),
     );
   }
 }
