@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'dart:async';
@@ -68,9 +69,10 @@ class _CountingScreenState extends State<CountingScreen> {
     4,
     (_) => ScrollController(),
   );
-  final List<double> _cuLastRowHeights = [44.0, 44.0, 44.0, 44.0];
+  final List<double> _cuLastViewportHeights = [200.0, 200.0, 200.0, 200.0];
   final List<bool> _cuUserScrolling = [false, false, false, false];
   final List<Timer?> _cuScrollResumeTimers = List<Timer?>.filled(4, null);
+  final List<DateTime?> _cuLastWheelStepAt = [null, null, null, null];
 
   // ── Validation Tracking Across All 10 Allowed CU IDs & 4 Slots ────────────
   final Map<String, _CuSessionValidationRecord> _sessionCuRecords = {};
@@ -3613,15 +3615,6 @@ class _CountingScreenState extends State<CountingScreen> {
     return int.tryParse(upper);
   }
 
-  String? _candidateNameForKey(String key) {
-    final num = _extractCandNumber(key);
-    if (num == null) return null;
-    for (final c in _constituencyCandidates) {
-      if (c.number == num) return c.name;
-    }
-    return null;
-  }
-
   List<String> _getOrderedCandidateKeysForCu(int cuIndex) {
     final Set<String> keySet = {};
     final List<String> extraNonNumeric = [];
@@ -3657,6 +3650,24 @@ class _CountingScreenState extends State<CountingScreen> {
     return [...numericKeys, ...extraNonNumeric];
   }
 
+  (List<String>, int) _getCuWindowData(int cuIndex, String? currentKey) {
+    final orderedKeys = _getOrderedCandidateKeysForCu(cuIndex);
+    if (orderedKeys.isEmpty) {
+      return (const <String>[], 0);
+    }
+    int currentIndex = currentKey != null
+        ? orderedKeys.indexOf(currentKey)
+        : -1;
+    if (currentIndex < 0) {
+      currentIndex = 0;
+    }
+    final int startIdx = math.max(0, currentIndex - 2);
+    final int endIdx = math.min(orderedKeys.length, currentIndex + 3);
+    final windowKeys = orderedKeys.sublist(startIdx, endIdx);
+    final currentWindowIdx = currentIndex - startIdx;
+    return (windowKeys, currentWindowIdx);
+  }
+
   void _scheduleScrollCuToCurrent(int cuIndex) {
     if (_cuUserScrolling[cuIndex]) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3665,28 +3676,73 @@ class _CountingScreenState extends State<CountingScreen> {
     });
   }
 
-  void _scrollCuToCurrent(int cuIndex, {bool force = false}) {
+  void _scrollCuToCurrent(
+    int cuIndex, {
+    bool force = false,
+    bool animate = false,
+  }) {
     if (!force && _cuUserScrolling[cuIndex]) return;
     final currentKey = _cuCurrentCandidate[cuIndex];
     if (currentKey == null) return;
     final controller = _cuScrollControllers[cuIndex];
     if (!controller.hasClients) return;
 
-    final keys = _getOrderedCandidateKeysForCu(cuIndex);
-    final currentIndex = keys.indexOf(currentKey);
-    if (currentIndex < 0) return;
+    final (windowKeys, currentWindowIdx) = _getCuWindowData(
+      cuIndex,
+      currentKey,
+    );
+    if (windowKeys.isEmpty) return;
 
-    final rowHeight = _cuLastRowHeights[cuIndex];
+    final viewportH = _cuLastViewportHeights[cuIndex];
     final maxExtent = controller.position.maxScrollExtent;
-    final targetOffset = ((currentIndex - 2) * rowHeight).clamp(0.0, maxExtent);
+    final targetOffset = (currentWindowIdx * viewportH).clamp(0.0, maxExtent);
 
     if ((controller.offset - targetOffset).abs() > 1.0) {
-      controller.animateTo(
-        targetOffset,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-      );
+      if (animate) {
+        controller.animateTo(
+          targetOffset,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        controller.jumpTo(targetOffset);
+      }
     }
+  }
+
+  void _stepCuScroll(int cuIndex, int delta) {
+    final controller = _cuScrollControllers[cuIndex];
+    if (!controller.hasClients) return;
+    final viewportH = _cuLastViewportHeights[cuIndex];
+    if (viewportH <= 0) return;
+
+    final (windowKeys, _) = _getCuWindowData(
+      cuIndex,
+      _cuCurrentCandidate[cuIndex],
+    );
+    if (windowKeys.length <= 1) return;
+
+    final int currentPage = (controller.offset / viewportH).round().clamp(
+      0,
+      windowKeys.length - 1,
+    );
+    final int targetPage = (currentPage + delta).clamp(
+      0,
+      windowKeys.length - 1,
+    );
+    if (targetPage == currentPage) return;
+
+    _setCuUserScrolling(cuIndex);
+
+    final targetOffset = (targetPage * viewportH).clamp(
+      0.0,
+      controller.position.maxScrollExtent,
+    );
+    controller.animateTo(
+      targetOffset,
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   bool _handleCuScrollNotification(
@@ -3706,14 +3762,18 @@ class _CountingScreenState extends State<CountingScreen> {
 
   void _setCuUserScrolling(int cuIndex) {
     if (!_cuUserScrolling[cuIndex]) {
-      setState(() => _cuUserScrolling[cuIndex] = true);
+      _cuUserScrolling[cuIndex] = true;
     }
     _cuScrollResumeTimers[cuIndex]?.cancel();
-    _cuScrollResumeTimers[cuIndex] = Timer(const Duration(seconds: 6), () {
-      if (mounted) {
-        setState(() => _cuUserScrolling[cuIndex] = false);
-      }
-    });
+    // Only auto-return to current candidate while live data is still arriving.
+    if (!_cuHasEnded[cuIndex]) {
+      _cuScrollResumeTimers[cuIndex] = Timer(const Duration(seconds: 8), () {
+        if (mounted) {
+          _cuUserScrolling[cuIndex] = false;
+          _scrollCuToCurrent(cuIndex, force: true, animate: true);
+        }
+      });
+    }
   }
 
   Widget _buildCuScrollableCandidateBody(
@@ -3722,10 +3782,10 @@ class _CountingScreenState extends State<CountingScreen> {
     String? currentKey,
     double scale,
   ) {
-    final orderedKeys = _getOrderedCandidateKeysForCu(cuIndex);
-    final currentIndex = currentKey != null
-        ? orderedKeys.indexOf(currentKey)
-        : -1;
+    final (windowKeys, currentWindowIdx) = _getCuWindowData(
+      cuIndex,
+      currentKey,
+    );
     final cuVotesMap = _cuVotes[cuIndex];
     final expectedTotal = _cuExpectedTotalPolled[cuIndex];
     final hasEnded = _cuHasEnded[cuIndex];
@@ -3734,100 +3794,86 @@ class _CountingScreenState extends State<CountingScreen> {
         ? (expectedTotal != null && expectedTotal == candSum)
         : null;
 
+    final candFontSize = _fs(42, scale, min: 18, max: 88);
+    final votesFontSize = _fs(36, scale, min: 16, max: 76);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Sub-header bar
-        Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: (12 * scale).clamp(8.0, 20.0),
-            vertical: (5 * scale).clamp(3.0, 9.0),
-          ),
-          decoration: const BoxDecoration(
-            color: _headerLight,
-            border: Border(bottom: BorderSide(color: _border, width: 1)),
-          ),
-          child: Row(
-            children: [
-              Text(
-                'CANDIDATE',
-                style: TextStyle(
-                  fontSize: _fs(10.5, scale, min: 8.5, max: 18),
-                  fontWeight: FontWeight.w800,
-                  color: _primary,
-                  letterSpacing: 0.4,
-                ),
-              ),
-              const Spacer(),
-              if (currentIndex >= 0)
-                Text(
-                  '${currentIndex + 1} / ${orderedKeys.length}',
-                  style: TextStyle(
-                    fontSize: _fs(10.5, scale, min: 8.5, max: 17),
-                    fontWeight: FontWeight.w700,
-                    color: _textMuted,
-                  ),
-                ),
-              const Spacer(),
-              Text(
-                'VOTES',
-                style: TextStyle(
-                  fontSize: _fs(10.5, scale, min: 8.5, max: 18),
-                  fontWeight: FontWeight.w800,
-                  color: _primary,
-                  letterSpacing: 0.4,
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        // Scrollable list displaying 5 rows (prev 2, current, next 2)
+        // Single-candidate scrollable viewport (±2 candidates max, 1 candidate shown at once)
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final viewportH = constraints.maxHeight;
-              final double rowHeight = (viewportH / 5.0).clamp(32.0, 92.0);
-              _cuLastRowHeights[cuIndex] = rowHeight;
+              final double viewportH = math.max(constraints.maxHeight, 1.0);
+              _cuLastViewportHeights[cuIndex] = viewportH;
+
+              if (!_cuUserScrolling[cuIndex]) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted || _cuUserScrolling[cuIndex]) return;
+                  final ctrl = _cuScrollControllers[cuIndex];
+                  if (!ctrl.hasClients) return;
+                  final maxE = ctrl.position.maxScrollExtent;
+                  final clamped = (currentWindowIdx * viewportH).clamp(
+                    0.0,
+                    maxE,
+                  );
+                  if ((ctrl.offset - clamped).abs() > 1.0) {
+                    ctrl.jumpTo(clamped);
+                  }
+                });
+              }
 
               return NotificationListener<ScrollNotification>(
                 onNotification: (n) => _handleCuScrollNotification(cuIndex, n),
                 child: Scrollbar(
                   controller: _cuScrollControllers[cuIndex],
-                  thumbVisibility: true,
+                  thumbVisibility: windowKeys.length > 1,
                   interactive: true,
-                  thickness: (6 * scale).clamp(4.0, 10.0),
+                  thickness: (6 * scale).clamp(4.0, 9.0),
                   radius: const Radius.circular(4),
                   child: ListView.builder(
                     controller: _cuScrollControllers[cuIndex],
-                    itemExtent: rowHeight,
-                    padding: EdgeInsets.only(
-                      right: (10 * scale).clamp(6.0, 14.0),
-                      left: (6 * scale).clamp(4.0, 10.0),
-                    ),
-                    itemCount: orderedKeys.length,
+                    physics: const PageScrollPhysics(),
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(0.0),
+                    itemExtent: viewportH,
+                    padding: EdgeInsets.zero,
+                    itemCount: windowKeys.length,
                     itemBuilder: (context, idx) {
-                      final key = orderedKeys[idx];
+                      final key = windowKeys[idx];
                       final isReceived = cuVotesMap.containsKey(key);
                       final votesVal = cuVotesMap[key];
-                      final isCurrent = key == currentKey;
-                      final int distance = currentIndex >= 0
-                          ? (idx - currentIndex)
-                          : 999;
-                      final bool isWindowNeighbor =
-                          !isCurrent && distance.abs() <= 2;
 
-                      return _buildCuCandidateScrollRow(
-                        candKey: key,
-                        candName: _candidateNameForKey(key),
-                        votes: votesVal,
-                        isReceived: isReceived,
-                        isCurrent: isCurrent,
-                        isWindowNeighbor: isWindowNeighbor,
-                        distanceFromCurrent: distance,
-                        index: idx,
-                        rowHeight: rowHeight,
-                        scale: scale,
+                      return Listener(
+                        behavior: HitTestBehavior.opaque,
+                        onPointerSignal: (event) {
+                          if (event is PointerScrollEvent &&
+                              event.scrollDelta.dy.abs() > 0) {
+                            GestureBinding.instance.pointerSignalResolver
+                                .register(event, (e) {
+                                  final scrollEvent = e as PointerScrollEvent;
+                                  final now = DateTime.now();
+                                  final last = _cuLastWheelStepAt[cuIndex];
+                                  if (last != null &&
+                                      now.difference(last).inMilliseconds <
+                                          140) {
+                                    return;
+                                  }
+                                  _cuLastWheelStepAt[cuIndex] = now;
+                                  _stepCuScroll(
+                                    cuIndex,
+                                    scrollEvent.scrollDelta.dy > 0 ? 1 : -1,
+                                  );
+                                });
+                          }
+                        },
+                        child: _buildCuSingleCandidatePage(
+                          candKey: key,
+                          votes: votesVal,
+                          isReceived: isReceived,
+                          candFontSize: candFontSize,
+                          votesFontSize: votesFontSize,
+                          scale: scale,
+                        ),
                       );
                     },
                   ),
@@ -3837,7 +3883,7 @@ class _CountingScreenState extends State<CountingScreen> {
           ),
         ),
 
-        // Bottom info & action strip (Total Votes, status, Live jump, Export)
+        // Bottom info & action strip (Total Votes, status, Export)
         Container(
           padding: EdgeInsets.symmetric(
             horizontal: (10 * scale).clamp(6.0, 16.0),
@@ -3932,54 +3978,6 @@ class _CountingScreenState extends State<CountingScreen> {
                             ],
                           ),
                         ),
-                      ] else if (_cuUserScrolling[cuIndex] &&
-                          currentIndex >= 0) ...[
-                        const SizedBox(width: 6),
-                        InkWell(
-                          onTap: () {
-                            _cuScrollResumeTimers[cuIndex]?.cancel();
-                            setState(() => _cuUserScrolling[cuIndex] = false);
-                            _scrollCuToCurrent(cuIndex, force: true);
-                          },
-                          borderRadius: BorderRadius.circular(7),
-                          child: Container(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: (7 * scale).clamp(5.0, 11.0),
-                              vertical: (3 * scale).clamp(2.0, 6.0),
-                            ),
-                            decoration: BoxDecoration(
-                              color: _primary.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(7),
-                              border: Border.all(
-                                color: _primary.withValues(alpha: 0.3),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.my_location_rounded,
-                                  size: _fs(11, scale, min: 9, max: 16),
-                                  color: _primary,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  'Current',
-                                  style: TextStyle(
-                                    fontSize: _fs(
-                                      10.5,
-                                      scale,
-                                      min: 8.5,
-                                      max: 16,
-                                    ),
-                                    fontWeight: FontWeight.w700,
-                                    color: _primary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
                       ],
                     ],
                   ),
@@ -3994,167 +3992,77 @@ class _CountingScreenState extends State<CountingScreen> {
     );
   }
 
-  Widget _buildCuCandidateScrollRow({
+  Widget _buildCuSingleCandidatePage({
     required String candKey,
-    required String? candName,
     required int? votes,
     required bool isReceived,
-    required bool isCurrent,
-    required bool isWindowNeighbor,
-    required int distanceFromCurrent,
-    required int index,
-    required double rowHeight,
+    required double candFontSize,
+    required double votesFontSize,
     required double scale,
   }) {
-    final bool compact = rowHeight < 42.0;
-    final titleFontSize = compact
-        ? _fs(12.5, scale, min: 10.5, max: 20)
-        : _fs(14.5, scale, min: 11.5, max: 24);
-    final votesFontSize = compact
-        ? _fs(13.5, scale, min: 11, max: 22)
-        : _fs(16, scale, min: 12, max: 26);
-
-    final Color bgColor = isCurrent
-        ? _headerLight
-        : isWindowNeighbor
-        ? (index.isEven ? _bgCardAlt.withValues(alpha: 0.65) : _white)
-        : (index.isEven
-              ? _bgCardAlt.withValues(alpha: 0.4)
-              : Colors.transparent);
-
-    return Container(
-      margin: EdgeInsets.symmetric(vertical: compact ? 1.5 : 2.5),
-      padding: EdgeInsets.symmetric(horizontal: (8 * scale).clamp(5.0, 14.0)),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: isCurrent
-              ? _primary
-              : (isWindowNeighbor
-                    ? _border.withValues(alpha: 0.7)
-                    : Colors.transparent),
-          width: isCurrent ? 1.6 : 1.0,
+    return Center(
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: (14 * scale).clamp(8.0, 26.0),
+          vertical: (6 * scale).clamp(4.0, 12.0),
         ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          if (isCurrent) ...[
-            Container(
-              width: 4,
-              height: (rowHeight * 0.52).clamp(14.0, 34.0),
-              margin: const EdgeInsets.only(right: 8),
-              decoration: BoxDecoration(
-                color: _primary,
-                borderRadius: BorderRadius.circular(2),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                candKey,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: candFontSize,
+                  fontWeight: FontWeight.w900,
+                  color: _textPrimary,
+                  letterSpacing: 0.5,
+                ),
               ),
-            ),
-          ],
-          Expanded(
-            child: Row(
-              children: [
-                Flexible(
-                  fit: (candName != null && candName.isNotEmpty)
-                      ? FlexFit.loose
-                      : FlexFit.tight,
-                  child: Text(
-                    candKey,
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 1,
-                    style: TextStyle(
-                      fontSize: titleFontSize,
-                      fontWeight: isCurrent ? FontWeight.w900 : FontWeight.w700,
-                      color: isCurrent ? _primary : _textPrimary,
-                    ),
+              SizedBox(height: (12 * scale).clamp(6.0, 24.0)),
+              Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: (24 * scale).clamp(12.0, 44.0),
+                  vertical: (12 * scale).clamp(6.0, 22.0),
+                ),
+                decoration: BoxDecoration(
+                  color: isReceived
+                      ? _primary.withValues(alpha: 0.1)
+                      : _primarySofter,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: isReceived
+                        ? _primary.withValues(alpha: 0.25)
+                        : _border,
+                    width: 2,
                   ),
                 ),
-                if (candName != null && candName.isNotEmpty) ...[
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      candName,
-                      overflow: TextOverflow.ellipsis,
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontSize: _fs(11, scale, min: 9, max: 18),
-                        fontWeight: FontWeight.w500,
-                        color: _textMuted,
-                      ),
-                    ),
+                child: Text(
+                  isReceived ? '${votes ?? 0}' : '--',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: votesFontSize,
+                    fontWeight: FontWeight.w900,
+                    color: isReceived ? _primary : _textMuted,
                   ),
-                ],
-                if (isCurrent) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _primary,
-                      borderRadius: BorderRadius.circular(5),
-                    ),
-                    child: Text(
-                      'CURR',
-                      style: TextStyle(
-                        fontSize: _fs(9, scale, min: 7.5, max: 14),
-                        fontWeight: FontWeight.w800,
-                        color: _white,
-                        letterSpacing: 0.4,
-                      ),
-                    ),
+                ),
+              ),
+              if (!isReceived) ...[
+                SizedBox(height: (6 * scale).clamp(4.0, 10.0)),
+                Text(
+                  'Not yet received',
+                  style: TextStyle(
+                    fontSize: _fs(11, scale, min: 9, max: 18),
+                    fontWeight: FontWeight.w600,
+                    color: _textMuted,
                   ),
-                ] else if (isWindowNeighbor) ...[
-                  const SizedBox(width: 6),
-                  Text(
-                    distanceFromCurrent < 0 ? 'PREV' : 'NEXT',
-                    style: TextStyle(
-                      fontSize: _fs(8.5, scale, min: 7, max: 13),
-                      fontWeight: FontWeight.w700,
-                      color: _textMuted.withValues(alpha: 0.75),
-                      letterSpacing: 0.3,
-                    ),
-                  ),
-                ],
+                ),
               ],
-            ),
+            ],
           ),
-          const SizedBox(width: 8),
-          Container(
-            constraints: BoxConstraints(
-              minWidth: (48 * scale).clamp(38.0, 82.0),
-            ),
-            padding: EdgeInsets.symmetric(
-              horizontal: (9 * scale).clamp(6.0, 14.0),
-              vertical: compact ? 2.5 : 4.0,
-            ),
-            decoration: BoxDecoration(
-              color: isCurrent
-                  ? _primary
-                  : (isReceived
-                        ? _primarySoft.withValues(alpha: 0.85)
-                        : _primarySofter),
-              borderRadius: BorderRadius.circular(7),
-              border: Border.all(
-                color: isCurrent
-                    ? _primary
-                    : (isReceived ? _border : _border.withValues(alpha: 0.6)),
-              ),
-            ),
-            child: Text(
-              isReceived ? '${votes ?? 0}' : '--',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: votesFontSize,
-                fontWeight: FontWeight.w900,
-                color: isCurrent
-                    ? _white
-                    : (isReceived ? _primary : _textMuted),
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

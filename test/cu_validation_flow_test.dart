@@ -215,29 +215,110 @@ void main() {
           // Total Polled Votes in header = 150 + 100 + 200 = 450 (excludes 999)
           expect(find.text('450'), findsOneWidget);
 
-          // Step 2: Send CAND-1..5 to CU-01 (out of 8) to check prev-2 / current / next-2 scrollable view
+          // Step 2: Send CAND-1..5 to CU-01 (out of 8) to check single-candidate display & ±2 scrolling
           await tester.runAsync(() async {
             clients[0]!.write(
               'CAND-1,VOTES-10\nCAND-2,VOTES-20\nCAND-3,VOTES-30\nCAND-4,VOTES-40\nCAND-5,VOTES-25\n',
             );
           });
-          await _pumpUntil(tester, () => find.text('5 / 8').evaluate().isNotEmpty);
+          await _pumpUntil(
+            tester,
+            () =>
+                find.text('Total Votes: ').evaluate().isNotEmpty &&
+                find.text('CAND-5').evaluate().isNotEmpty,
+          );
           await tester.pumpAndSettle();
 
-          // Current is CAND-5; prev 2 (CAND-3, CAND-4) and next 2 (CAND-6, CAND-7) are visible
-          expect(find.text('CURR'), findsOneWidget);
-          expect(find.text('CAND-3'), findsWidgets);
-          expect(find.text('CAND-4'), findsWidgets);
-          expect(find.text('CAND-5'), findsWidgets);
-          expect(find.text('CAND-6'), findsWidgets);
-          expect(find.text('CAND-7'), findsWidgets);
+          // Only the current candidate (CAND-5) is shown at once — no +/- 1,2 or CURR UI badges
+          final cu1ListFinder = find.byType(ListView).last;
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('CAND-5')),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('25')),
+            findsOneWidget,
+          );
+          expect(find.text('CURR'), findsNothing);
+          expect(find.text('CAND-4'), findsNothing);
+          expect(find.text('CAND-3'), findsNothing);
+          expect(find.text('CAND-6'), findsNothing);
+          expect(find.text('CAND-7'), findsNothing);
           expect(find.text('Total Votes: '), findsOneWidget);
 
-          // Verify the CU-01 candidate list is scrollable (can drag up/down to reach CAND-1 / CAND-8)
-          final cu1ListFinder = find.byType(ListView).last;
-          await tester.drag(cu1ListFinder, const Offset(0, 150));
+          // Scroll up -1 -> shows only CAND-4 (40), then -2 -> shows only CAND-3 (30)
+          await tester.drag(cu1ListFinder, const Offset(0, 220));
           await tester.pumpAndSettle();
-          expect(find.text('CAND-1'), findsWidgets);
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('CAND-4')),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('40')),
+            findsOneWidget,
+          );
+          expect(find.text('PREVIOUS (-1)'), findsNothing);
+          expect(find.text('CAND-5'), findsNothing);
+
+          await tester.drag(cu1ListFinder, const Offset(0, 220));
+          await tester.pumpAndSettle();
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('CAND-3')),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('30')),
+            findsOneWidget,
+          );
+          expect(find.text('PREVIOUS (-2)'), findsNothing);
+
+          // Cannot scroll past -2 (dragging up again stays at CAND-3)
+          await tester.drag(cu1ListFinder, const Offset(0, 220));
+          await tester.pumpAndSettle();
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('CAND-3')),
+            findsOneWidget,
+          );
+          expect(find.text('CAND-2'), findsNothing);
+
+          // Scroll down back through CAND-4 -> CAND-5 -> CAND-6 (+1) -> CAND-7 (+2), capped at +2
+          await tester.drag(cu1ListFinder, const Offset(0, -220));
+          await tester.pumpAndSettle();
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('CAND-4')),
+            findsOneWidget,
+          );
+
+          await tester.drag(cu1ListFinder, const Offset(0, -220));
+          await tester.pumpAndSettle();
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('CAND-5')),
+            findsOneWidget,
+          );
+
+          await tester.drag(cu1ListFinder, const Offset(0, -220));
+          await tester.pumpAndSettle();
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('CAND-6')),
+            findsOneWidget,
+          );
+          expect(find.text('NEXT (+1)'), findsNothing);
+
+          await tester.drag(cu1ListFinder, const Offset(0, -220));
+          await tester.pumpAndSettle();
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('CAND-7')),
+            findsOneWidget,
+          );
+          expect(find.text('NEXT (+2)'), findsNothing);
+
+          await tester.drag(cu1ListFinder, const Offset(0, -220));
+          await tester.pumpAndSettle();
+          expect(
+            find.descendant(of: cu1ListFinder, matching: find.text('CAND-7')),
+            findsOneWidget,
+          );
+          expect(find.text('CAND-8'), findsNothing);
 
           // Step 3: Send remaining candidates & END for CU-01, CU-02 (CU-03 still not ended!)
           await tester.runAsync(() async {
