@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:result_display_system/app_config.dart';
 import 'package:result_display_system/screens/counting_screen.dart';
 import 'package:result_display_system/screens/mode_selection_screen.dart';
+import 'package:result_display_system/services/cu_ids_storage_service.dart';
 import 'package:result_display_system/windows/counting_window.dart';
 
 Future<void> _pumpUntil(
@@ -29,14 +30,56 @@ void main() {
     (i) => 'CU-AUTH-${(i + 1).toString().padLeft(2, '0')}',
   );
 
-  group('ModeSelectionScreen 10 CU ID dialog', () {
+  group('CuIdsStorageService persistence', () {
+    test(
+      'persists 10 CU IDs across simulated restarts and clears them on clearCuIds',
+      () async {
+        final Directory tempDir = await Directory.systemTemp.createTemp(
+          'cu_ids_storage_test_',
+        );
+        CuIdsStorageService.instance.resetForTest(clearDirectoryProvider: true);
+        CuIdsStorageService.instance.directoryProviderForTest = () async =>
+            tempDir;
+
+        try {
+          expect(await CuIdsStorageService.instance.loadCuIds(), isEmpty);
+
+          await CuIdsStorageService.instance.saveCuIds(tenCuIds);
+          expect(CuIdsStorageService.instance.cachedCuIds, equals(tenCuIds));
+
+          // Simulate app restart by clearing only in-memory cache
+          CuIdsStorageService.instance.resetForTest();
+          expect(CuIdsStorageService.instance.cachedCuIds, isEmpty);
+
+          final reloaded = await CuIdsStorageService.instance.loadCuIds();
+          expect(reloaded, equals(tenCuIds));
+
+          // Simulate Hard Reset clearing persisted CU IDs
+          await CuIdsStorageService.instance.clearCuIds();
+          CuIdsStorageService.instance.resetForTest();
+          expect(await CuIdsStorageService.instance.loadCuIds(), isEmpty);
+        } finally {
+          CuIdsStorageService.instance.resetForTest(
+            clearDirectoryProvider: true,
+          );
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        }
+      },
+    );
+  });
+
+  group('ModeSelectionScreen 10 CU ID settings & start flow', () {
     testWidgets(
-      'opens 10-CU-ID dialog on Start, validates empty & duplicate entries, and navigates on valid submit',
+      'opens 10-CU-ID dialog on first-time Start when unconfigured, validates entries, saves, and navigates',
       (tester) async {
         final prevHosts = List<String>.from(AppConfig.cuHosts);
         final prevPorts = List<int>.from(AppConfig.cuPorts);
         final prevTimeout = AppConfig.cuConnectTimeoutSeconds;
         final prevReconnect = AppConfig.cuReconnectIntervalSeconds;
+
+        CuIdsStorageService.instance.resetForTest(clearDirectoryProvider: true);
 
         // Point CountingScreen at unused localhost ports so it doesn't touch real devices
         AppConfig.cuHosts = ['127.0.0.1', '127.0.0.1', '127.0.0.1', '127.0.0.1'];
@@ -49,6 +92,9 @@ void main() {
         addTearDown(() {
           tester.view.resetPhysicalSize();
           tester.view.resetDevicePixelRatio();
+          CuIdsStorageService.instance.resetForTest(
+            clearDirectoryProvider: true,
+          );
           AppConfig.cuHosts = prevHosts;
           AppConfig.cuPorts = prevPorts;
           AppConfig.cuConnectTimeoutSeconds = prevTimeout;
@@ -56,16 +102,28 @@ void main() {
         });
 
         await tester.pumpWidget(const MaterialApp(home: ModeSelectionScreen()));
+        await _pumpUntil(
+          tester,
+          () => find.text('Not Set').evaluate().isNotEmpty,
+        );
 
-        // Clicking Start opens the 10 CU IDs dialog rather than navigating immediately
+        expect(find.byKey(const ValueKey('cu_settings_button')), findsOneWidget);
+        expect(find.text('Not Set'), findsOneWidget);
+
+        // First launch without saved IDs: clicking Start opens the 10 CU IDs dialog
         await tester.tap(find.text('Start'));
+        await _pumpUntil(
+          tester,
+          () => find.text('Enter 10 Control Unit IDs').evaluate().isNotEmpty,
+        );
         await tester.pumpAndSettle();
 
         expect(find.text('Enter 10 Control Unit IDs'), findsOneWidget);
+        expect(find.text('Save & Start'), findsOneWidget);
         expect(find.byType(CountingWindow), findsNothing);
 
         // Submitting empty fields stays on dialog and displays validation error
-        await tester.tap(find.text('Submit & Start'));
+        await tester.tap(find.text('Save & Start'));
         await tester.pump();
         expect(find.text('Enter 10 Control Unit IDs'), findsOneWidget);
         expect(find.textContaining('Please enter all 10 CU IDs'), findsOneWidget);
@@ -88,7 +146,7 @@ void main() {
         expect(find.text('Enter 10 Control Unit IDs'), findsNothing);
         expect(find.byType(CountingWindow), findsNothing);
 
-        // Reopen and fill all 10 unique CU IDs
+        // Reopen via Start and fill all 10 unique CU IDs
         await tester.tap(find.text('Start'));
         await tester.pumpAndSettle();
         for (int i = 0; i < 10; i++) {
@@ -100,20 +158,184 @@ void main() {
         await tester.pump();
         expect(find.text('10 / 10'), findsOneWidget);
 
-        // Submit -> navigates to CountingWindow & renders 10 CU IDs in footer
-        await tester.tap(find.text('Submit & Start'));
-        await tester.pump();
+        // Save & Start -> stores IDs, navigates to CountingWindow & renders 10 CU IDs in footer
+        await tester.tap(find.text('Save & Start'));
+        await _pumpUntil(
+          tester,
+          () => find.byType(CountingWindow).evaluate().isNotEmpty,
+        );
         await tester.pump(const Duration(milliseconds: 300));
 
         expect(find.byType(CountingWindow), findsOneWidget);
+        expect(CuIdsStorageService.instance.cachedCuIds, equals(tenCuIds));
         expect(find.text('REGISTERED CUs'), findsOneWidget);
         for (final id in tenCuIds) {
           expect(find.text(id), findsOneWidget);
         }
 
-        // Clean unmount
+        // Clean unmount and let 1s socket connect timeouts drain
         await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(seconds: 2));
+      },
+    );
+
+    testWidgets(
+      'top-right Settings button saves, pre-populates across restarts for editing, lets Start go directly to counting, and resets on Hard Reset',
+      (tester) async {
+        final prevHosts = List<String>.from(AppConfig.cuHosts);
+        final prevPorts = List<int>.from(AppConfig.cuPorts);
+        final prevTimeout = AppConfig.cuConnectTimeoutSeconds;
+        final prevReconnect = AppConfig.cuReconnectIntervalSeconds;
+
+        late Directory tempDir;
+        await tester.runAsync(() async {
+          tempDir = await Directory.systemTemp.createTemp(
+            'cu_ids_widget_restart_',
+          );
+        });
+
+        CuIdsStorageService.instance.resetForTest(clearDirectoryProvider: true);
+        CuIdsStorageService.instance.directoryProviderForTest = () async =>
+            tempDir;
+
+        AppConfig.cuHosts = ['127.0.0.1', '127.0.0.1', '127.0.0.1', '127.0.0.1'];
+        AppConfig.cuPorts = [1, 2, 3, 4];
+        AppConfig.cuConnectTimeoutSeconds = 1;
+        AppConfig.cuReconnectIntervalSeconds = 10;
+
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+
+        try {
+          await tester.pumpWidget(
+            const MaterialApp(home: ModeSelectionScreen()),
+          );
+          await _pumpUntil(tester, () => find.text('Not Set').evaluate().isNotEmpty);
+          expect(find.text('Not Set'), findsOneWidget);
+
+          // Open Settings from top-right on first launch
+          await tester.tap(find.byKey(const ValueKey('cu_settings_button')));
+          await tester.pumpAndSettle();
+
+          expect(find.text('Enter 10 Control Unit IDs'), findsOneWidget);
+          expect(find.text('Save CU IDs'), findsOneWidget);
+
+          for (int i = 0; i < 10; i++) {
+            await tester.enterText(
+              find.byKey(ValueKey('cu_id_input_${i + 1}')),
+              tenCuIds[i],
+            );
+          }
+          await tester.tap(find.text('Save CU IDs'));
+          await _pumpUntil(
+            tester,
+            () =>
+                CuIdsStorageService.instance.cachedCuIds.length == 10 &&
+                find.text('10/10').evaluate().isNotEmpty,
+          );
+          await tester.pumpAndSettle();
+
+          // Stays on landing screen with configured indicator
+          expect(find.byType(CountingWindow), findsNothing);
+          expect(find.text('10/10'), findsOneWidget);
+
+          // Simulate app restart: clear widget tree & memory cache, keep disk tempDir
+          await tester.pumpWidget(const SizedBox.shrink());
+          CuIdsStorageService.instance.resetForTest();
+          await tester.pumpWidget(
+            const MaterialApp(home: ModeSelectionScreen()),
+          );
+          await _pumpUntil(tester, () => find.text('10/10').evaluate().isNotEmpty);
+          expect(find.text('10/10'), findsOneWidget);
+
+          // Clicking Settings re-opens in edit mode with previously saved CU IDs pre-populated
+          await tester.tap(find.byKey(const ValueKey('cu_settings_button')));
+          await tester.pumpAndSettle();
+          expect(find.text('Edit 10 Control Unit IDs'), findsOneWidget);
+          for (int i = 0; i < 10; i++) {
+            final TextField field = tester.widget(
+              find.byKey(ValueKey('cu_id_input_${i + 1}')),
+            );
+            expect(field.controller?.text, equals(tenCuIds[i]));
+          }
+
+          // Modify the first CU ID and save
+          await tester.enterText(
+            find.byKey(const ValueKey('cu_id_input_1')),
+            'CU-EDITED-01',
+          );
+          await tester.tap(find.text('Save CU IDs'));
+          await _pumpUntil(
+            tester,
+            () =>
+                CuIdsStorageService.instance.cachedCuIds.isNotEmpty &&
+                CuIdsStorageService.instance.cachedCuIds.first == 'CU-EDITED-01',
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Edit 10 Control Unit IDs'), findsNothing);
+          expect(CuIdsStorageService.instance.cachedCuIds.first, equals('CU-EDITED-01'));
+
+          // Clicking Start now goes directly to CountingWindow WITHOUT showing dialog
+          await tester.tap(find.text('Start'));
+          await _pumpUntil(
+            tester,
+            () => find.byType(CountingWindow).evaluate().isNotEmpty,
+          );
+          await tester.pump(const Duration(milliseconds: 300));
+
+          expect(find.text('Enter 10 Control Unit IDs'), findsNothing);
+          expect(find.text('Edit 10 Control Unit IDs'), findsNothing);
+          expect(find.byType(CountingWindow), findsOneWidget);
+          expect(find.text('CU-EDITED-01'), findsOneWidget);
+          expect(find.text(tenCuIds[9]), findsOneWidget);
+
+          // Simulate Hard Reset clearing persisted CU IDs, then restart landing screen
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(const Duration(seconds: 2));
+          await tester.runAsync(() async {
+            await CuIdsStorageService.instance.clearCuIds();
+          });
+          CuIdsStorageService.instance.resetForTest();
+
+          await tester.pumpWidget(
+            const MaterialApp(home: ModeSelectionScreen()),
+          );
+          await _pumpUntil(tester, () => find.text('Not Set').evaluate().isNotEmpty);
+          await tester.pumpAndSettle();
+
+          // After Hard Reset, clicking Start prompts for the 10 CU IDs again with blank inputs
+          await tester.tap(find.text('Start'));
+          await _pumpUntil(
+            tester,
+            () => find.text('Enter 10 Control Unit IDs').evaluate().isNotEmpty,
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Enter 10 Control Unit IDs'), findsOneWidget);
+          final TextField firstAfterReset = tester.widget(
+            find.byKey(const ValueKey('cu_id_input_1')),
+          );
+          expect(firstAfterReset.controller?.text, isEmpty);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(const Duration(seconds: 2));
+          await tester.runAsync(() async {
+            await CuIdsStorageService.instance.waitForIdle();
+            try {
+              if (await tempDir.exists()) {
+                await tempDir.delete(recursive: true);
+              }
+            } catch (_) {}
+          });
+          CuIdsStorageService.instance.resetForTest(
+            clearDirectoryProvider: true,
+          );
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+          AppConfig.cuHosts = prevHosts;
+          AppConfig.cuPorts = prevPorts;
+          AppConfig.cuConnectTimeoutSeconds = prevTimeout;
+          AppConfig.cuReconnectIntervalSeconds = prevReconnect;
+        }
       },
     );
   });
@@ -542,11 +764,16 @@ void main() {
         AppConfig.cuConnectTimeoutSeconds = 1;
         AppConfig.cuReconnectIntervalSeconds = 10;
 
+        CuIdsStorageService.instance.resetForTest(clearDirectoryProvider: true);
+
         tester.view.physicalSize = const Size(800, 600);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(() {
           tester.view.resetPhysicalSize();
           tester.view.resetDevicePixelRatio();
+          CuIdsStorageService.instance.resetForTest(
+            clearDirectoryProvider: true,
+          );
           AppConfig.cuHosts = prevHosts;
           AppConfig.cuPorts = prevPorts;
           AppConfig.cuConnectTimeoutSeconds = prevTimeout;
@@ -554,9 +781,29 @@ void main() {
         });
 
         await tester.pumpWidget(const MaterialApp(home: ModeSelectionScreen()));
+        await _pumpUntil(
+          tester,
+          () => find.text('Not Set').evaluate().isNotEmpty,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('cu_settings_button')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('cu_settings_button')));
+        await _pumpUntil(
+          tester,
+          () => find.text('Enter 10 Control Unit IDs').evaluate().isNotEmpty,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Enter 10 Control Unit IDs'), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
         await tester.ensureVisible(find.text('Start'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Start'));
+        await _pumpUntil(
+          tester,
+          () => find.text('Enter 10 Control Unit IDs').evaluate().isNotEmpty,
+        );
         await tester.pumpAndSettle();
         expect(find.text('Enter 10 Control Unit IDs'), findsOneWidget);
         await tester.tap(find.text('Cancel'));

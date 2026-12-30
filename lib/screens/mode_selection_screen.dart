@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/cu_ids_storage_service.dart';
 import '../services/window_manager_service.dart';
 import '../windows/counting_window.dart';
 
@@ -27,18 +28,114 @@ class _ModeSelectionScreenState extends State<ModeSelectionScreen> {
   // ==================================================================
 
   bool _isStarting = false;
+  List<String> _savedCuIds = const [];
+  Future<void>? _loadFuture;
+  Future<void>? _saveFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _savedCuIds = CuIdsStorageService.instance.cachedCuIds;
+    _loadFuture = _loadSavedCuIds();
+  }
+
+  Future<void> _loadSavedCuIds() async {
+    final loaded = await CuIdsStorageService.instance.loadCuIds();
+    if (!mounted) return;
+    setState(() {
+      _savedCuIds = loaded;
+    });
+  }
+
+  Future<List<String>?> _openCuIdsDialog({
+    required List<String> initialCuIds,
+    required String submitLabel,
+    bool isEditing = false,
+  }) {
+    return showDialog<List<String>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => _CuIdsInputDialog(
+        initialCuIds: initialCuIds,
+        submitLabel: submitLabel,
+        isEditing: isEditing,
+      ),
+    );
+  }
+
+  Future<void> _handleSettingsTap() async {
+    if (_isStarting) return;
+    await (_loadFuture ?? Future.value());
+    await (_saveFuture ?? Future.value());
+    if (!mounted) return;
+
+    final bool hasExisting =
+        _savedCuIds.length == CuIdsStorageService.requiredCount;
+    final List<String>? updatedIds = await _openCuIdsDialog(
+      initialCuIds: _savedCuIds,
+      submitLabel: 'Save CU IDs',
+      isEditing: hasExisting,
+    );
+
+    if (updatedIds == null ||
+        updatedIds.length != CuIdsStorageService.requiredCount ||
+        !mounted) {
+      return;
+    }
+
+    setState(() {
+      _savedCuIds = updatedIds;
+    });
+
+    final Future<void> saveOp = CuIdsStorageService.instance.saveCuIds(updatedIds);
+    _saveFuture = saveOp;
+    await saveOp;
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            hasExisting
+                ? 'Updated ${CuIdsStorageService.requiredCount} Control Unit IDs.'
+                : 'Saved ${CuIdsStorageService.requiredCount} Control Unit IDs.',
+          ),
+          backgroundColor: _success,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
 
   Future<void> _handleStart() async {
     if (_isStarting) return;
+    await (_loadFuture ?? Future.value());
+    await (_saveFuture ?? Future.value());
+    if (!mounted) return;
 
-    final List<String>? cuIds = await showDialog<List<String>>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => const _CuIdsInputDialog(),
-    );
+    List<String> cuIds = _savedCuIds;
+    if (cuIds.length != CuIdsStorageService.requiredCount) {
+      final List<String>? enteredIds = await _openCuIdsDialog(
+        initialCuIds: _savedCuIds,
+        submitLabel: 'Save & Start',
+        isEditing: false,
+      );
 
-    if (cuIds == null || cuIds.length != 10 || !mounted) {
-      return;
+      if (enteredIds == null ||
+          enteredIds.length != CuIdsStorageService.requiredCount ||
+          !mounted) {
+        return;
+      }
+
+      setState(() {
+        _savedCuIds = enteredIds;
+      });
+      final Future<void> saveOp = CuIdsStorageService.instance.saveCuIds(enteredIds);
+      _saveFuture = saveOp;
+      await saveOp;
+      if (!mounted) return;
+      cuIds = enteredIds;
     }
 
     setState(() => _isStarting = true);
@@ -60,13 +157,97 @@ class _ModeSelectionScreenState extends State<ModeSelectionScreen> {
         ),
       );
 
-      // If CountingWindow popped (e.g. after Hard Reset), close the camera window too.
+      // If CountingWindow popped (e.g. after Hard Reset), close the camera window
+      // and reload saved CU IDs so the landing screen reflects Hard Reset state.
       await WindowManagerService.instance.closeCameraWindow();
+      await _loadSavedCuIds();
     } finally {
       if (mounted) {
         setState(() => _isStarting = false);
       }
     }
+  }
+
+  Widget _buildCuSettingsButton() {
+    final bool isConfigured =
+        _savedCuIds.length == CuIdsStorageService.requiredCount;
+    return Tooltip(
+      message: isConfigured
+          ? 'View or edit the 10 configured Control Unit IDs'
+          : 'Configure the 10 authorized Control Unit IDs',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: const ValueKey('cu_settings_button'),
+          onTap: _handleSettingsTap,
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: BoxDecoration(
+              color: _white.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: isConfigured
+                    ? _success.withValues(alpha: 0.55)
+                    : _white.withValues(alpha: 0.25),
+                width: 1.2,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.settings_rounded, size: 18, color: _white),
+                const SizedBox(width: 8),
+                const Text(
+                  'CU IDs',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: _white,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isConfigured
+                        ? _success.withValues(alpha: 0.24)
+                        : _white.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isConfigured) ...[
+                        const Icon(
+                          Icons.check_circle_rounded,
+                          size: 13,
+                          color: Color(0xFF6EE7B7),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Text(
+                        isConfigured ? '10/10' : 'Not Set',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: isConfigured
+                              ? const Color(0xFF6EE7B7)
+                              : _white.withValues(alpha: 0.9),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -80,79 +261,88 @@ class _ModeSelectionScreenState extends State<ModeSelectionScreen> {
             colors: [_primary, _primaryDark],
           ),
         ),
-        child: Center(
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                // Logo/Icon
-                Container(
-                  width: 80,
-                  height: 80,
-                  decoration: BoxDecoration(
-                    color: _white.withOpacity(0.15),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: _white.withOpacity(0.25),
-                      width: 2,
+        child: Stack(
+          children: [
+            Center(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    // Logo/Icon
+                    Container(
+                      width: 80,
+                      height: 80,
+                      decoration: BoxDecoration(
+                        color: _white.withOpacity(0.15),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: _white.withOpacity(0.25),
+                          width: 2,
+                        ),
+                      ),
+                      child: const Icon(
+                        Icons.how_to_vote_rounded,
+                        size: 40,
+                        color: _white,
+                      ),
                     ),
-                  ),
-                  child: const Icon(
-                    Icons.how_to_vote_rounded,
-                    size: 40,
-                    color: _white,
-                  ),
-                ),
-                const SizedBox(height: 24),
+                    const SizedBox(height: 24),
 
-                // Title
-                const Text(
-                  'Result Display System',
-                  style: TextStyle(
-                    fontSize: 36,
-                    fontWeight: FontWeight.w800,
-                    color: _white,
-                    letterSpacing: -0.5,
-                  ),
-                ),
-                const SizedBox(height: 12),
+                    // Title
+                    const Text(
+                      'Result Display System',
+                      style: TextStyle(
+                        fontSize: 36,
+                        fontWeight: FontWeight.w800,
+                        color: _white,
+                        letterSpacing: -0.5,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
 
-                // Subtitle
-                Text(
-                  'Election Counting & Live Camera Display',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w500,
-                    color: _white.withOpacity(0.7),
-                  ),
-                ),
-                const SizedBox(height: 60),
+                    // Subtitle
+                    Text(
+                      'Election Counting & Live Camera Display',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w500,
+                        color: _white.withOpacity(0.7),
+                      ),
+                    ),
+                    const SizedBox(height: 60),
 
-                // Start card launching both Camera Window and Counting Window
-                _buildModeCard(
-                  context,
-                  title: 'Result Display & Camera',
-                  description:
-                      'Opens two windows: Live Camera Feed (4 CUs) and the Counting Screen with real-time candidate and CU data',
-                  icon: Icons.poll_rounded,
-                  accentColor: _accent,
-                  onTap: _handleStart,
-                ),
+                    // Start card launching both Camera Window and Counting Window
+                    _buildModeCard(
+                      context,
+                      title: 'Result Display & Camera',
+                      description:
+                          'Opens two windows: Live Camera Feed (4 CUs) and the Counting Screen with real-time candidate and CU data',
+                      icon: Icons.poll_rounded,
+                      accentColor: _accent,
+                      onTap: _handleStart,
+                    ),
 
-                const SizedBox(height: 60),
+                    const SizedBox(height: 60),
 
-                // Footer
-                Text(
-                  '© 2026 Bharat Electronics Limited',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: _white.withOpacity(0.4),
-                  ),
+                    // Footer
+                    Text(
+                      '© 2026 Bharat Electronics Limited',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: _white.withOpacity(0.4),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
-          ),
+            Positioned(
+              top: 20,
+              right: 24,
+              child: SafeArea(child: _buildCuSettingsButton()),
+            ),
+          ],
         ),
       ),
     );
@@ -291,7 +481,15 @@ class _ModeSelectionScreenState extends State<ModeSelectionScreen> {
 }
 
 class _CuIdsInputDialog extends StatefulWidget {
-  const _CuIdsInputDialog();
+  final List<String> initialCuIds;
+  final String submitLabel;
+  final bool isEditing;
+
+  const _CuIdsInputDialog({
+    this.initialCuIds = const [],
+    this.submitLabel = 'Save CU IDs',
+    this.isEditing = false,
+  });
 
   @override
   State<_CuIdsInputDialog> createState() => _CuIdsInputDialogState();
@@ -320,10 +518,12 @@ class _CuIdsInputDialogState extends State<_CuIdsInputDialog> {
   @override
   void initState() {
     super.initState();
-    _controllers = List.generate(
-      _requiredCount,
-      (_) => TextEditingController(),
-    );
+    _controllers = List.generate(_requiredCount, (index) {
+      final initial = index < widget.initialCuIds.length
+          ? widget.initialCuIds[index]
+          : '';
+      return TextEditingController(text: initial);
+    });
     _focusNodes = List.generate(_requiredCount, (_) => FocusNode());
   }
 
@@ -487,9 +687,11 @@ class _CuIdsInputDialogState extends State<_CuIdsInputDialog> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'Enter 10 Control Unit IDs',
-                          style: TextStyle(
+                        Text(
+                          widget.isEditing
+                              ? 'Edit 10 Control Unit IDs'
+                              : 'Enter 10 Control Unit IDs',
+                          style: const TextStyle(
                             fontSize: 19,
                             fontWeight: FontWeight.w800,
                             color: _white,
@@ -498,7 +700,9 @@ class _CuIdsInputDialogState extends State<_CuIdsInputDialog> {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          'Only CUs matching these 10 IDs will be counted and displayed.',
+                          widget.isEditing
+                              ? 'Update any of the 10 authorized CU IDs below. Saved across restarts until Hard Reset.'
+                              : 'Only CUs matching these 10 IDs will be counted and displayed. Saved until Hard Reset.',
                           style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w500,
@@ -679,9 +883,9 @@ class _CuIdsInputDialogState extends State<_CuIdsInputDialog> {
                   ElevatedButton.icon(
                     onPressed: _handleSubmit,
                     icon: const Icon(Icons.check_rounded, size: 18),
-                    label: const Text(
-                      'Submit & Start',
-                      style: TextStyle(
+                    label: Text(
+                      widget.submitLabel,
+                      style: const TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 14,
                       ),

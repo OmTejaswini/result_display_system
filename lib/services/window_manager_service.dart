@@ -20,12 +20,28 @@ class WindowManagerService {
   int? _cameraWindowId;
 
   /// Open and close requests run strictly one after another, so rapid taps cannot interleave.
-  Future<void> _queue = Future<void>.value();
+  int _pendingCount = 0;
+  Future<void>? _queue;
 
-  Future<T> _serial<T>(Future<T> Function() action) {
-    final result = _queue.then((_) => action());
-    _queue = result.then((_) {}, onError: (Object _) {});
-    return result;
+  Future<T> _serial<T>(Future<T> Function() action) async {
+    _pendingCount++;
+    final Future<void>? prev = _queue;
+    final Completer<void> done = Completer<void>();
+    _queue = done.future;
+    try {
+      if (prev != null) {
+        try {
+          await prev;
+        } catch (_) {}
+      }
+      return await action();
+    } finally {
+      _pendingCount--;
+      if (_pendingCount == 0 && identical(_queue, done.future)) {
+        _queue = null;
+      }
+      done.complete();
+    }
   }
 
   bool get isCameraWindowOpen =>

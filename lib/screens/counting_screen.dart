@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import '../app_config.dart';
 import '../database/database.dart';
 import '../services/cu_connection_service.dart';
+import '../services/cu_ids_storage_service.dart';
 import '../services/constituency_service.dart';
 import '../services/form20_pdf_service.dart';
 import 'package:intl/intl.dart';
@@ -931,6 +932,7 @@ class _CountingScreenState extends State<CountingScreen> {
   Future<void> _performHardReset() async {
     try {
       await _database.hardReset();
+      await CuIdsStorageService.instance.clearCuIds();
       if (!mounted) return;
       setState(() {
         for (int i = 0; i < 4; i++) {
