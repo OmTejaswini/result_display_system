@@ -1060,19 +1060,6 @@ class _CountingScreenState extends State<CountingScreen> {
                   _exportToPdf();
                 },
               ),
-              const SizedBox(height: 12),
-              // Option 3: Form 20 – Final Result Sheet (PDF)
-              _buildExportOptionCard(
-                icon: Icons.description_rounded,
-                iconColor: const Color(0xFF1A1A42),
-                bgColor: _headerLight,
-                title: 'Form 20 – Final Result Sheet (PDF)',
-                subtitle: 'Official Form 20 (Part I) CU-wise result sheet',
-                onTap: () {
-                  Navigator.pop(context);
-                  _exportForm20Pdf();
-                },
-              ),
               const SizedBox(height: 18),
               SizedBox(
                 width: double.infinity,
@@ -2137,10 +2124,8 @@ class _CountingScreenState extends State<CountingScreen> {
               _buildHeaderPanel(scale),
               SizedBox(height: outerPadding),
               Expanded(child: _buildMainContent(scale)),
-              if (widget.allowedCuIds.isNotEmpty) ...[
-                SizedBox(height: (outerPadding * 0.75).clamp(4.0, 16.0)),
-                _buildAllowedCuIdsFooter(scale),
-              ],
+              SizedBox(height: (outerPadding * 0.75).clamp(4.0, 16.0)),
+              _buildAllowedCuIdsFooter(scale),
             ],
           ),
         ),
@@ -4157,8 +4142,8 @@ class _CountingScreenState extends State<CountingScreen> {
     return Container(
       width: double.infinity,
       padding: EdgeInsets.symmetric(
-        horizontal: (12 * scale).clamp(8.0, 20.0),
-        vertical: (8 * scale).clamp(5.0, 14.0),
+        horizontal: (10 * scale).clamp(6.0, 18.0),
+        vertical: (7 * scale).clamp(4.5, 12.0),
       ),
       decoration: BoxDecoration(
         color: _bgCard,
@@ -4175,68 +4160,125 @@ class _CountingScreenState extends State<CountingScreen> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Container(
+          if (widget.allowedCuIds.isNotEmpty) ...[
+            Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: (8 * scale).clamp(5.0, 13.0),
+                vertical: (5.5 * scale).clamp(3.5, 9.0),
+              ),
+              decoration: BoxDecoration(
+                color: _primarySofter,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: _border, width: 1.1),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.verified_user_rounded,
+                    size: _fs(13, scale, min: 10, max: 20),
+                    color: _primary,
+                  ),
+                  const SizedBox(width: 5),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'REGISTERED CUs',
+                        style: TextStyle(
+                          fontSize: _fs(9.5, scale, min: 8, max: 14.5),
+                          fontWeight: FontWeight.w800,
+                          color: _primary,
+                          letterSpacing: 0.3,
+                        ),
+                      ),
+                      Text(
+                        '$completedCount / ${widget.allowedCuIds.length} Verified',
+                        style: TextStyle(
+                          fontSize: _fs(9, scale, min: 7.5, max: 13.5),
+                          fontWeight: FontWeight.w600,
+                          color: _textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(width: (8 * scale).clamp(5.0, 14.0)),
+            Expanded(
+              child: Row(
+                children: [
+                  for (int i = 0; i < widget.allowedCuIds.length; i++) ...[
+                    if (i > 0) SizedBox(width: (5 * scale).clamp(2.5, 8.0)),
+                    Expanded(
+                      child: _buildFooterCuIdChip(
+                        i,
+                        widget.allowedCuIds[i],
+                        scale,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            SizedBox(width: (8 * scale).clamp(5.0, 14.0)),
+          ] else
+            const Spacer(),
+          _buildExportForm20Button(scale),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExportForm20Button(double scale) {
+    return Tooltip(
+      message: 'Export Form 20 – Final Result Sheet (PDF)',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: const ValueKey('export_form20_button'),
+          onTap: _exportForm20Pdf,
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
             padding: EdgeInsets.symmetric(
               horizontal: (10 * scale).clamp(6.0, 16.0),
-              vertical: (6 * scale).clamp(4.0, 10.0),
+              vertical: (7.5 * scale).clamp(5.0, 12.0),
             ),
             decoration: BoxDecoration(
               color: _primary,
               borderRadius: BorderRadius.circular(8),
+              boxShadow: [
+                BoxShadow(
+                  color: _primary.withValues(alpha: 0.22),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  Icons.verified_user_rounded,
-                  size: _fs(14, scale, min: 11, max: 22),
+                  Icons.description_rounded,
+                  size: _fs(13.5, scale, min: 10.5, max: 20),
                   color: _white,
                 ),
-                const SizedBox(width: 6),
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'REGISTERED CUs',
-                      style: TextStyle(
-                        fontSize: _fs(10.5, scale, min: 8.5, max: 16),
-                        fontWeight: FontWeight.w800,
-                        color: _white,
-                        letterSpacing: 0.4,
-                      ),
-                    ),
-                    Text(
-                      '$completedCount / ${widget.allowedCuIds.length} Verified',
-                      style: TextStyle(
-                        fontSize: _fs(9.5, scale, min: 8, max: 15),
-                        fontWeight: FontWeight.w600,
-                        color: _white.withValues(alpha: 0.8),
-                      ),
-                    ),
-                  ],
+                const SizedBox(width: 5),
+                Text(
+                  'Export Form 20',
+                  style: TextStyle(
+                    fontSize: _fs(11, scale, min: 8.5, max: 16.5),
+                    fontWeight: FontWeight.w700,
+                    color: _white,
+                    letterSpacing: 0.1,
+                  ),
                 ),
               ],
             ),
           ),
-          SizedBox(width: (10 * scale).clamp(6.0, 16.0)),
-          Expanded(
-            child: Row(
-              children: [
-                for (int i = 0; i < widget.allowedCuIds.length; i++) ...[
-                  if (i > 0) SizedBox(width: (6 * scale).clamp(3.0, 10.0)),
-                  Expanded(
-                    child: _buildFooterCuIdChip(
-                      i,
-                      widget.allowedCuIds[i],
-                      scale,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -4250,7 +4292,6 @@ class _CountingScreenState extends State<CountingScreen> {
     late final Color badgeBg;
     late final Color badgeFg;
     late final Color textColor;
-    late final IconData? statusIcon;
     late final String tooltipMsg;
 
     switch (state) {
@@ -4260,7 +4301,6 @@ class _CountingScreenState extends State<CountingScreen> {
         badgeBg = _primary;
         badgeFg = _white;
         textColor = _primary;
-        statusIcon = Icons.sensors_rounded;
         final slot = record?.cuSlotIndex;
         final slotName = slot != null ? 'CU-0${slot + 1}' : 'Active';
         tooltipMsg =
@@ -4272,7 +4312,6 @@ class _CountingScreenState extends State<CountingScreen> {
         badgeBg = _success;
         badgeFg = _white;
         textColor = _textPrimary;
-        statusIcon = Icons.check_circle_rounded;
         tooltipMsg =
             '$cuId • Matched (Total: ${record?.reportedTotal ?? 0}, Cand Sum: ${record?.candidateSum ?? 0})';
       case _CuSessionState.mismatched:
@@ -4281,7 +4320,6 @@ class _CountingScreenState extends State<CountingScreen> {
         badgeBg = _error;
         badgeFg = _white;
         textColor = _error;
-        statusIcon = Icons.warning_amber_rounded;
         tooltipMsg =
             '$cuId • Mismatched (Total: ${record?.reportedTotal ?? 'N/A'}, Cand Sum: ${record?.candidateSum ?? 0})';
       case _CuSessionState.pending:
@@ -4290,7 +4328,6 @@ class _CountingScreenState extends State<CountingScreen> {
         badgeBg = _primarySoft;
         badgeFg = _textSecondary;
         textColor = _textPrimary;
-        statusIcon = null;
         tooltipMsg = '$cuId • Waiting for CU connection';
     }
 
@@ -4304,8 +4341,8 @@ class _CountingScreenState extends State<CountingScreen> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 220),
             padding: EdgeInsets.symmetric(
-              horizontal: (7 * scale).clamp(4.0, 11.0),
-              vertical: (6 * scale).clamp(4.0, 9.0),
+              horizontal: (5 * scale).clamp(3.0, 9.0),
+              vertical: (5.5 * scale).clamp(3.5, 8.5),
             ),
             decoration: BoxDecoration(
               color: bgColor,
@@ -4320,8 +4357,8 @@ class _CountingScreenState extends State<CountingScreen> {
               children: [
                 Container(
                   padding: EdgeInsets.symmetric(
-                    horizontal: (5 * scale).clamp(3.0, 7.0),
-                    vertical: (1.5 * scale).clamp(1.0, 3.0),
+                    horizontal: (4.5 * scale).clamp(2.5, 6.5),
+                    vertical: (1.5 * scale).clamp(1.0, 2.5),
                   ),
                   decoration: BoxDecoration(
                     color: badgeBg,
@@ -4330,37 +4367,25 @@ class _CountingScreenState extends State<CountingScreen> {
                   child: Text(
                     '${index + 1}',
                     style: TextStyle(
-                      fontSize: _fs(10, scale, min: 8, max: 15),
+                      fontSize: _fs(9.5, scale, min: 7.5, max: 14),
                       fontWeight: FontWeight.w800,
                       color: badgeFg,
                     ),
                   ),
                 ),
-                SizedBox(width: (5 * scale).clamp(3.0, 7.0)),
+                SizedBox(width: (4 * scale).clamp(2.5, 6.0)),
                 Expanded(
                   child: Text(
                     cuId,
                     overflow: TextOverflow.ellipsis,
                     maxLines: 1,
                     style: TextStyle(
-                      fontSize: _fs(11.5, scale, min: 9, max: 18),
+                      fontSize: _fs(11, scale, min: 8.5, max: 16.5),
                       fontWeight: FontWeight.w800,
                       color: textColor,
                     ),
                   ),
                 ),
-                if (statusIcon != null) ...[
-                  const SizedBox(width: 3),
-                  Icon(
-                    statusIcon,
-                    size: _fs(13, scale, min: 10, max: 19),
-                    color: state == _CuSessionState.active
-                        ? _primary
-                        : (state == _CuSessionState.matched
-                              ? _success
-                              : _error),
-                  ),
-                ],
               ],
             ),
           ),

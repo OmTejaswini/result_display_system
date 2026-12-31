@@ -591,6 +591,58 @@ void main() {
           await tester.tap(find.byKey(const ValueKey('cu_validation_ok_button')));
           await tester.pumpAndSettle();
 
+          // Verify status icons were removed from 10-CU footer rectangles,
+          // while hover tooltips remain intact.
+          final matchedChipTooltip = find.byWidgetPredicate(
+            (w) =>
+                w is Tooltip &&
+                (w.message?.contains('${tenCuIds[0]} • Matched') ?? false),
+          );
+          final mismatchedChipTooltip = find.byWidgetPredicate(
+            (w) =>
+                w is Tooltip &&
+                (w.message?.contains('${tenCuIds[2]} • Mismatched') ?? false),
+          );
+          expect(matchedChipTooltip, findsOneWidget);
+          expect(mismatchedChipTooltip, findsOneWidget);
+          expect(
+            find.descendant(
+              of: matchedChipTooltip,
+              matching: find.byType(Icon),
+            ),
+            findsNothing,
+          );
+          expect(
+            find.descendant(
+              of: mismatchedChipTooltip,
+              matching: find.byType(Icon),
+            ),
+            findsNothing,
+          );
+
+          // Top Export dialog no longer contains the Form 20 option (only Excel & PDF)
+          await tester.tap(find.byIcon(Icons.download_rounded).first);
+          await tester.pumpAndSettle();
+          expect(find.text('Export to Excel (.xlsx)'), findsOneWidget);
+          expect(find.text('Export to PDF (.pdf)'), findsOneWidget);
+          expect(
+            find.text('Form 20 – Final Result Sheet (PDF)'),
+            findsNothing,
+          );
+          await tester.tap(find.text('Cancel'));
+          await tester.pumpAndSettle();
+
+          // Bottom-right Export Form 20 button is positioned right of all 10 CU chips & REGISTERED CUs
+          final exportForm20Finder = find.byKey(
+            const ValueKey('export_form20_button'),
+          );
+          expect(exportForm20Finder, findsOneWidget);
+          expect(find.text('Export Form 20'), findsOneWidget);
+          expect(
+            tester.getTopLeft(exportForm20Finder).dx,
+            greaterThan(tester.getTopRight(find.text(tenCuIds.last)).dx),
+          );
+
           // Clicking a footer CU chip opens its interactive status detail dialog
           await tester.tap(find.text(tenCuIds[0]));
           await tester.pumpAndSettle();
@@ -723,6 +775,58 @@ void main() {
           await tester.tap(find.byKey(const ValueKey('cu_validation_ok_button')));
           await tester.pumpAndSettle();
 
+          // Verify status icons were removed from 10-CU footer rectangles,
+          // while hover tooltips remain intact.
+          final matchedChipTooltip = find.byWidgetPredicate(
+            (w) =>
+                w is Tooltip &&
+                (w.message?.contains('${tenCuIds[0]} • Matched') ?? false),
+          );
+          final mismatchedChipTooltip = find.byWidgetPredicate(
+            (w) =>
+                w is Tooltip &&
+                (w.message?.contains('${tenCuIds[3]} • Mismatched') ?? false),
+          );
+          expect(matchedChipTooltip, findsOneWidget);
+          expect(mismatchedChipTooltip, findsOneWidget);
+          expect(
+            find.descendant(
+              of: matchedChipTooltip,
+              matching: find.byType(Icon),
+            ),
+            findsNothing,
+          );
+          expect(
+            find.descendant(
+              of: mismatchedChipTooltip,
+              matching: find.byType(Icon),
+            ),
+            findsNothing,
+          );
+
+          // Top Export dialog no longer contains the Form 20 option (only Excel & PDF)
+          await tester.tap(find.byIcon(Icons.download_rounded).first);
+          await tester.pumpAndSettle();
+          expect(find.text('Export to Excel (.xlsx)'), findsOneWidget);
+          expect(find.text('Export to PDF (.pdf)'), findsOneWidget);
+          expect(
+            find.text('Form 20 – Final Result Sheet (PDF)'),
+            findsNothing,
+          );
+          await tester.tap(find.text('Cancel'));
+          await tester.pumpAndSettle();
+
+          // Bottom-right Export Form 20 button is positioned right of all 10 CU chips & REGISTERED CUs
+          final exportForm20Finder = find.byKey(
+            const ValueKey('export_form20_button'),
+          );
+          expect(exportForm20Finder, findsOneWidget);
+          expect(find.text('Export Form 20'), findsOneWidget);
+          expect(
+            tester.getTopLeft(exportForm20Finder).dx,
+            greaterThan(tester.getTopRight(find.text(tenCuIds.last)).dx),
+          );
+
           // Clicking a footer CU chip opens its interactive status detail dialog
           await tester.tap(find.text(tenCuIds[0]));
           await tester.pumpAndSettle();
@@ -813,13 +917,30 @@ void main() {
           MaterialApp(home: CountingScreen(allowedCuIds: tenCuIds)),
         );
         await tester.pump(const Duration(milliseconds: 200));
+        expect(find.text('Export Form 20'), findsOneWidget);
         expect(find.text('REGISTERED CUs'), findsOneWidget);
         for (final id in tenCuIds) {
           expect(find.text(id), findsOneWidget);
         }
 
+        // Tapping bottom-left Export Form 20 triggers the Form 20 export flow
+        await tester.tap(find.byKey(const ValueKey('export_form20_button')));
+        await _pumpUntil(
+          tester,
+          () => find.text('Export Failed').evaluate().isNotEmpty,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            'An error occurred while exporting Form 20 – Final Result Sheet.',
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
         await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(seconds: 2));
       },
     );
   });
