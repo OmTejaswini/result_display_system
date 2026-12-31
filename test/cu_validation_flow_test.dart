@@ -650,6 +650,22 @@ void main() {
           await tester.tap(find.text('OK'));
           await tester.pumpAndSettle();
           expect(find.text('Completed — Total Votes Matched'), findsNothing);
+
+          // Individual CU download button is aligned to the rightmost end of its CU block
+          final cu0FooterRowRight = tester
+              .getTopRight(
+                find
+                    .ancestor(
+                      of: find.byKey(const ValueKey('cu_download_button_0')),
+                      matching: find.byType(Row),
+                    )
+                    .first,
+              )
+              .dx;
+          final cu0DownloadRight = tester
+              .getTopRight(find.byKey(const ValueKey('cu_download_button_0')))
+              .dx;
+          expect((cu0FooterRowRight - cu0DownloadRight).abs(), lessThan(1.0));
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pump(const Duration(milliseconds: 100));
@@ -834,6 +850,22 @@ void main() {
           await tester.tap(find.text('OK'));
           await tester.pumpAndSettle();
           expect(find.text('Completed — Total Votes Matched'), findsNothing);
+
+          // Individual CU download button is aligned to the rightmost end of its CU block
+          final cu0FooterRowRight = tester
+              .getTopRight(
+                find
+                    .ancestor(
+                      of: find.byKey(const ValueKey('cu_download_button_0')),
+                      matching: find.byType(Row),
+                    )
+                    .first,
+              )
+              .dx;
+          final cu0DownloadRight = tester
+              .getTopRight(find.byKey(const ValueKey('cu_download_button_0')))
+              .dx;
+          expect((cu0FooterRowRight - cu0DownloadRight).abs(), lessThan(1.0));
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pump(const Duration(milliseconds: 100));

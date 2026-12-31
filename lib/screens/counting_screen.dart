@@ -3886,7 +3886,7 @@ class _CountingScreenState extends State<CountingScreen> {
           ),
           child: Row(
             children: [
-              Flexible(
+              Expanded(
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
@@ -4917,6 +4917,7 @@ class _CountingScreenState extends State<CountingScreen> {
           child: Tooltip(
             message: 'Export $label',
             child: InkWell(
+              key: ValueKey('cu_download_button_$cuIndex'),
               onTap: () =>
                   _showCuExportPopup(buttonContext, cuIndex, label, scale),
               borderRadius: BorderRadius.circular(8),
